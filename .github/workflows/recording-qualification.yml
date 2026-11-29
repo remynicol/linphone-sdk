@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      SDK_SHA: c13068511191890da09a2e42b0f4711654c7777c
+      SDK_SHA: 9b856d199ba6a265c1e2617aaa7c18d0cdf37369
       CCACHE_DIR: /home/runner/.cache/linphone-recording-ccache
       CCACHE_MAXSIZE: 2G
       CMAKE_C_COMPILER_LAUNCHER: ccache
@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: c13068511191890da09a2e42b0f4711654c7777c
+          ref: 9b856d199ba6a265c1e2617aaa7c18d0cdf37369
           fetch-depth: 0
           persist-credentials: false
       - name: Fetch SDK dependencies
@@ -71,6 +71,7 @@ jobs:
           run_test 'AudioStream' 'Separate recording channels SMFF'
           run_test 'AudioStream' 'Reject incompatible separate recording destination'
           run_test 'AudioStream' 'Separate audio channels with MKV video'
+          run_test 'AudioStream' 'Reject adding video to active separate MKV audio recording'
           run_test 'AudioStream' 'Separate audio channels with SMFF video'
           if grep -E 'Recording format or Opus unavailable in this build|VP8 unavailable in this build|Video unavailable in this build' "$RUNNER_TEMP/recording-tests.log"; then exit 1; fi
           exit "$failed"
