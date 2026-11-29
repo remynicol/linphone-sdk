@@ -1968,7 +1968,60 @@ static void separate_recording_video_smff(void) {
 }
 #endif
 
+static bool_t recording_file_digest(const char *path, uint64_t *digest) {
+	FILE *file = fopen(path, "rb");
+	unsigned char buffer[4096];
+	size_t count;
+	if (!file) return FALSE;
+	*digest = UINT64_C(14695981039346656037);
+	while ((count = fread(buffer, 1, sizeof(buffer), file)) > 0) {
+		for (size_t i = 0; i < count; ++i) {
+			*digest ^= buffer[i];
+			*digest *= UINT64_C(1099511628211);
+		}
+	}
+	bool_t ok = !ferror(file);
+	fclose(file);
+	return ok;
+}
+
+static void separate_recording_reject_incompatible_file(void) {
+	char *name = ms_tester_get_random_filename("recording-incompatible-", ".wav");
+	char *path = bc_tester_file(name);
+	char *raw_name = ms_tester_get_random_filename("recording-unsupported-", ".raw");
+	char *raw_path = bc_tester_file(raw_name);
+	RtpProfile *profile = rtp_profile_new("recording rejection test");
+	AudioStream *stream = audio_stream_new2(_factory, "127.0.0.1", MARIELLE_RTP_PORT, MARIELLE_RTCP_PORT);
+	uint64_t before = 0, after = 0;
+
+	if (!write_recording_test_tone(path, 400) || !BC_ASSERT_TRUE(recording_file_digest(path, &before))) goto cleanup;
+	rtp_profile_set_payload(profile, 0, &payload_type_pcmu8000);
+	audio_stream_set_features(stream, AUDIO_STREAM_FEATURE_MIXED_RECORDING);
+	BC_ASSERT_EQUAL(audio_stream_enable_separate_recording_channels(stream, TRUE), 0, int, "%d");
+	BC_ASSERT_EQUAL(audio_stream_set_mixed_record_file(stream, path), 0, int, "%d");
+	if (!BC_ASSERT_EQUAL(audio_stream_start_with_files(stream, profile, "127.0.0.1", MARGAUX_RTP_PORT,
+	                                                  MARGAUX_RTCP_PORT, 0, 50, NULL, NULL), 0, int, "%d"))
+		goto cleanup;
+	BC_ASSERT_EQUAL(audio_stream_mixed_record_start(stream), -1, int, "%d");
+	BC_ASSERT_TRUE(recording_file_digest(path, &after));
+	BC_ASSERT_TRUE(before == after);
+	BC_ASSERT_EQUAL(audio_stream_set_mixed_record_file(stream, raw_path), 0, int, "%d");
+	BC_ASSERT_EQUAL(audio_stream_mixed_record_start(stream), -1, int, "%d");
+	BC_ASSERT_FALSE(recording_file_digest(raw_path, &after));
+
+cleanup:
+	audio_stream_stop(stream);
+	rtp_profile_destroy(profile);
+	unlink(path);
+	unlink(raw_path);
+	bctbx_free(name);
+	bctbx_free(path);
+	bctbx_free(raw_name);
+	bctbx_free(raw_path);
+}
+
 static test_t tests[] = {
+    TEST_NO_TAG("Reject incompatible separate recording destination", separate_recording_reject_incompatible_file),
 #ifdef VIDEO_ENABLED
     TEST_NO_TAG("Separate audio channels with MKV video", separate_recording_video_mkv),
     TEST_NO_TAG("Separate audio channels with SMFF video", separate_recording_video_smff),
