@@ -875,6 +875,7 @@ void MS2AudioStream::postConfigureAudioStream(bool muted) {
 }
 
 void MS2AudioStream::recordingRestartFailed() {
+	if (mRecordActive) getMediaSessionPrivate().recordingStopNotificationPending = true;
 	mRecordActive = false;
 	getMediaSessionPrivate().getParams()->setRecordingState(SalMediaRecordOff);
 	if (auto *params = getMediaSessionPrivate().getCurrentParams()) {
@@ -989,6 +990,7 @@ bool MS2AudioStream::startRecording() {
 	if (media_stream_get_state(&mStream->ms) == MSStreamStarted) {
 		if (audio_stream_mixed_record_start(mStream) != -1) {
 			mRecordActive = true;
+			getMediaSessionPrivate().recordingStopNotificationPending = false;
 			return true;
 		}
 	}
