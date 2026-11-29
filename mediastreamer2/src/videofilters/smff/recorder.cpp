@@ -293,7 +293,10 @@ static void recorder_process(MSFilter *f) {
 										ms_filter_notify_no_arg(f, MS_RECORDER_NEEDS_FIR);
 									}
 								}
-								writeBlocks(rec->mFileWriter->getTrackByID(inputCtx.trackID).value(), &q);
+								/* A video segment must begin with a decodable key frame. */
+								if (inputCtx.gotKeyFrame) {
+									writeBlocks(rec->mFileWriter->getTrackByID(inputCtx.trackID).value(), &q);
+								}
 							}
 							ms_queue_flush(&q);
 						}
