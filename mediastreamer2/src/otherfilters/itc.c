@@ -144,12 +144,15 @@ static int itc_source_get_out_fmt(MSFilter *f, void *data) {
 
 static int itc_source_lock_format(MSFilter *f, void *data) {
 	SharedState *ss;
+	MSItcFormatLock *lock = (MSItcFormatLock *)data;
+	lock->fmt = NULL;
 	ms_filter_lock(f);
 	ss = itc_get_shared_state(f);
 	if (ss) {
 		ms_mutex_lock(&ss->mutex);
-		ss->format_locked = *(bool_t *)data;
+		ss->format_locked = lock->enabled;
 		ss->locked_fmt = ss->format_locked ? ss->fmt : NULL;
+		lock->fmt = ss->locked_fmt;
 		ss->format_changed = FALSE;
 		ms_queue_flush(&ss->q);
 		ms_mutex_unlock(&ss->mutex);
