@@ -1878,7 +1878,7 @@ static void check_incompatible_mkv_video_append(AudioStream *stream, const char 
 #endif
 
 static void mixed_recording_channels(const char *extension, MSFilterId player_id, bool_t separate, bool_t with_video,
-                                     bool_t add_video_during_recording) {
+                                     bool_t add_video_during_recording, bool_t use_rtcp_feedback) {
 	AudioStream *local = NULL, *remote = NULL;
 #ifdef VIDEO_ENABLED
 	VideoStream *local_video = NULL, *remote_video = NULL;
@@ -1929,7 +1929,14 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 	if (with_video) {
 		MSWebCam *camera = mediastreamer2_tester_get_mire(_factory);
 		if (!BC_ASSERT_PTR_NOT_NULL(camera)) goto cleanup;
-		rtp_profile_set_payload(profile, VP8_PAYLOAD_TYPE, &payload_type_vp8);
+		PayloadType *vp8 = payload_type_clone(&payload_type_vp8);
+		if (use_rtcp_feedback) {
+			PayloadTypeAvpfParams avpf = {0};
+			avpf.features = PAYLOAD_TYPE_AVPF_FIR | PAYLOAD_TYPE_AVPF_PLI;
+			payload_type_set_flag(vp8, PAYLOAD_TYPE_RTCP_FEEDBACK_ENABLED);
+			payload_type_set_avpf_params(vp8, avpf);
+		}
+		rtp_profile_set_payload(profile, VP8_PAYLOAD_TYPE, vp8);
 		local_video = video_stream_new2(_factory, "127.0.0.1", base_port + 9, base_port + 10);
 		remote_video = video_stream_new2(_factory, "127.0.0.1", base_port + 11, base_port + 12);
 		video_stream_set_display_filter_name(local_video, "MSVoidSink");
@@ -1951,7 +1958,17 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 		/* The recorder waits for an intra frame after each start. The test
 		 * does not negotiate RTCP feedback, so request one directly from the
 		 * remote encoder instead of relying on its periodic key frames. */
-		if (video_linked) video_stream_send_vfu(remote_video);
+		if (video_linked && !use_rtcp_feedback) video_stream_send_vfu(remote_video);
+		if (video_linked && use_rtcp_feedback) {
+			int fir_before = remote_video->ms_video_stat.counter_rcvd_fir;
+			/* Iterate both video sessions so the actual RTCP FIR reaches the encoder. */
+			for (int tick = 0; tick < 350; ++tick) {
+				video_stream_iterate(local_video);
+				video_stream_iterate(remote_video);
+				wait_for_until(&local->ms, &remote->ms, &dummy, 1, 10);
+			}
+			BC_ASSERT_GREATER_STRICT(remote_video->ms_video_stat.counter_rcvd_fir, fir_before, int, "%d");
+		} else
 #endif
 		wait_for_until(&local->ms, &remote->ms, &dummy, 1, with_video ? 2300 : 1300);
 #ifdef VIDEO_ENABLED
@@ -2003,32 +2020,36 @@ cleanup:
 }
 
 static void mixed_recording_default_mono(void) {
-	mixed_recording_channels(".wav", MS_FILE_PLAYER_ID, FALSE, FALSE, FALSE);
+	mixed_recording_channels(".wav", MS_FILE_PLAYER_ID, FALSE, FALSE, FALSE, FALSE);
 }
 
 static void separate_recording_wav(void) {
-	mixed_recording_channels(".wav", MS_FILE_PLAYER_ID, TRUE, FALSE, FALSE);
+	mixed_recording_channels(".wav", MS_FILE_PLAYER_ID, TRUE, FALSE, FALSE, FALSE);
 }
 
 static void separate_recording_mkv(void) {
-	mixed_recording_channels(".mkv", MS_MKV_PLAYER_ID, TRUE, FALSE, FALSE);
+	mixed_recording_channels(".mkv", MS_MKV_PLAYER_ID, TRUE, FALSE, FALSE, FALSE);
 }
 
 static void separate_recording_smff(void) {
-	mixed_recording_channels(".smff", MS_SMFF_PLAYER_ID, TRUE, FALSE, FALSE);
+	mixed_recording_channels(".smff", MS_SMFF_PLAYER_ID, TRUE, FALSE, FALSE, FALSE);
 }
 
 #ifdef VIDEO_ENABLED
 static void separate_recording_video_mkv(void) {
-	mixed_recording_channels(".mkv", MS_MKV_PLAYER_ID, TRUE, TRUE, FALSE);
+	mixed_recording_channels(".mkv", MS_MKV_PLAYER_ID, TRUE, TRUE, FALSE, FALSE);
+}
+
+static void separate_recording_video_mkv_rtcp(void) {
+	mixed_recording_channels(".mkv", MS_MKV_PLAYER_ID, TRUE, TRUE, FALSE, TRUE);
 }
 
 static void separate_recording_mkv_add_video(void) {
-	mixed_recording_channels(".mkv", MS_MKV_PLAYER_ID, TRUE, TRUE, TRUE);
+	mixed_recording_channels(".mkv", MS_MKV_PLAYER_ID, TRUE, TRUE, TRUE, FALSE);
 }
 
 static void separate_recording_video_smff(void) {
-	mixed_recording_channels(".smff", MS_SMFF_PLAYER_ID, TRUE, TRUE, FALSE);
+	mixed_recording_channels(".smff", MS_SMFF_PLAYER_ID, TRUE, TRUE, FALSE, FALSE);
 }
 #endif
 
@@ -2088,6 +2109,7 @@ static test_t tests[] = {
     TEST_NO_TAG("Reject incompatible separate recording destination", separate_recording_reject_incompatible_file),
 #ifdef VIDEO_ENABLED
     TEST_NO_TAG("Separate audio channels with MKV video", separate_recording_video_mkv),
+    TEST_NO_TAG("Separate MKV video recording with RTCP feedback", separate_recording_video_mkv_rtcp),
     TEST_NO_TAG("Reject adding video to active separate MKV audio recording", separate_recording_mkv_add_video),
     TEST_NO_TAG("Separate audio channels with SMFF video", separate_recording_video_smff),
 #endif
