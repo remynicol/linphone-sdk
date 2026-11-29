@@ -278,6 +278,7 @@ private:
 	static void configureFlowControl(AudioStream *as, LinphoneCore *lc);
 	void forceSpeakerMuted(bool muted);
 	void postConfigureAudioStream(bool muted);
+	void recordingRestartFailed();
 	void setupRingbackPlayer();
 	void telephoneEventReceived(int event);
 	void configureAudioStream();
