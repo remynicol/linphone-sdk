@@ -869,7 +869,14 @@ void MS2AudioStream::postConfigureAudioStream(bool muted) {
 	if (linphone_core_dtmf_received_has_listener(getCCore())) {
 		audio_stream_play_received_dtmfs(mStream, false);
 	}
-	if (mRecordActive) startRecording();
+	if (mRecordActive && !startRecording() && mStream->separate_recording_channels) recordingRestartFailed();
+}
+
+void MS2AudioStream::recordingRestartFailed() {
+	mRecordActive = false;
+	getMediaSessionPrivate().getParams()->setRecordingState(SalMediaRecordOff);
+	getMediaSessionPrivate().getCurrentParams()->setRecordingState(SalMediaRecordOff);
+	lError() << "Separate-channel recording could not be restarted; recording has stopped.";
 }
 
 void MS2AudioStream::setupRingbackPlayer() {
