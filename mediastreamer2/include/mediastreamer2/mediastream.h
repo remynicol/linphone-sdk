@@ -1084,6 +1084,9 @@ MS2_PUBLIC int audio_stream_mixed_record_start(AudioStream *st);
 
 MS2_PUBLIC int audio_stream_mixed_record_stop(AudioStream *st);
 
+/** Return TRUE only while the configured recorder is actually running. */
+MS2_PUBLIC bool_t audio_stream_mixed_record_is_running(AudioStream *st);
+
 /**
  * Open a player to play an audio/video file to remote end.
  * The player is returned as a MSFilter so that application can make usual player controls on it using the
