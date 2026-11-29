@@ -2143,6 +2143,10 @@ int audio_stream_set_mixed_record_file(AudioStream *st, const char *filename) {
 			st->features |= AUDIO_STREAM_FEATURE_MIXED_RECORDING;
 		}
 	}
+	/* Reapplying the same destination must not interrupt a separate recording. */
+	if (st->separate_recording_channels &&
+	    ((st->recorder_file == NULL && filename == NULL) ||
+	     (st->recorder_file && filename && strcmp(st->recorder_file, filename) == 0))) return 0;
 	/* Copy before releasing the previous path: callers may pass the current path. */
 	char *new_file = filename ? ms_strdup(filename) : NULL;
 	if (st->recorder_file) {
