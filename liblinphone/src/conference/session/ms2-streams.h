@@ -197,6 +197,7 @@ private:
 
 class MS2AudioStream : public MS2Stream, public AudioControlInterface {
 	friend class MS2VideoStream;
+	friend class MS2Stream;
 
 public:
 	MS2AudioStream(StreamsGroup &sg, const OfferAnswerContext &params);
