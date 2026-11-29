@@ -1871,7 +1871,7 @@ cleanup:
 static bool_t recording_file_digest(const char *path, uint64_t *digest);
 
 #ifdef VIDEO_ENABLED
-static void check_incompatible_mkv_video_append(AudioStream *stream, const char *path) {
+static void check_incompatible_video_append(AudioStream *stream, const char *path) {
 	MSFilter *recorder = stream->av_recorder.recorder;
 	MSPinFormat original = {0};
 	MSPinFormat incompatible = {0};
@@ -1915,8 +1915,17 @@ static void check_late_recording_format(AudioStream *local, AudioStream *remote,
 		} else if (BC_ASSERT_TRUE(audio_stream_mixed_record_start(local) == 0)) {
 			MSFilter *player = ms_factory_create_filter(_factory, players[i]);
 			MSPinFormat audio = {0};
+			MSFilter *recorder = i == 0 ? local->recorder : local->av_recorder.recorder;
+			MSRecorderState state = MSRecorderClosed;
+			/* Reapplying the same path must not stop an active recording. */
+			BC_ASSERT_EQUAL(audio_stream_set_mixed_record_file(local, path), 0, int, "%d");
+			BC_ASSERT_EQUAL(ms_filter_call_method(recorder, MS_RECORDER_GET_STATE, &state), 0, int, "%d");
+			BC_ASSERT_EQUAL(state, MSRecorderRunning, int, "%d");
 			wait_for_until(&local->ms, &remote->ms, &dummy, 1, 700);
-			BC_ASSERT_EQUAL(audio_stream_mixed_record_stop(local), 0, int, "%d");
+			/* Changing the destination closes the recorder and finalizes the file. */
+			BC_ASSERT_EQUAL(audio_stream_set_mixed_record_file(local, NULL), 0, int, "%d");
+			BC_ASSERT_EQUAL(ms_filter_call_method(recorder, MS_RECORDER_GET_STATE, &state), 0, int, "%d");
+			BC_ASSERT_EQUAL(state, MSRecorderClosed, int, "%d");
 			if (BC_ASSERT_PTR_NOT_NULL(player)) {
 				audio.pin = i == 0 ? 0 : 1;
 				if (BC_ASSERT_TRUE(ms_filter_call_method(player, MS_PLAYER_OPEN, path) == 0)) {
@@ -2063,8 +2072,8 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 		wait_for_until(&local->ms, &remote->ms, &dummy, 1, 300);
 	}
 #ifdef VIDEO_ENABLED
-	if (with_video && !add_video_during_recording && !no_video_packets && player_id == MS_MKV_PLAYER_ID) {
-		check_incompatible_mkv_video_append(local, record_file);
+	if (with_video && !add_video_during_recording && !no_video_packets) {
+		check_incompatible_video_append(local, record_file);
 	}
 #endif
 	recorded = TRUE;
@@ -2174,6 +2183,49 @@ static bool_t recording_file_digest(const char *path, uint64_t *digest) {
 	return ok;
 }
 
+static void recording_test_write_le32(unsigned char *p, uint32_t value) {
+	for (unsigned i = 0; i < 4; ++i) p[i] = (unsigned char)(value >> (i * 8));
+}
+
+static bool_t write_incompatible_stereo_wav(const char *path, int rate, int variant) {
+	/* 24-bit PCM, IEEE float, a JUNK chunk, or a truncated PCM16 payload.
+	 * All advertise the same stereo channel count and sample rate. */
+	unsigned char header[56] = {
+	    'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ',
+	    16, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	    4, 0, 16, 0, 'd', 'a', 't', 'a', 0, 0, 0, 0};
+	unsigned char data[48] = {0};
+	unsigned header_size = 44, data_size = sizeof(data), align = 4;
+	FILE *file;
+	bool_t ok;
+	if (variant == 0) {
+		header[34] = 24;
+		align = 6;
+	} else if (variant == 1) {
+		header[20] = 3;
+		header[34] = 32;
+		align = 8;
+	} else if (variant == 2) {
+		memcpy(header + 36, "JUNK", 4);
+		recording_test_write_le32(header + 40, 4);
+		memcpy(header + 48, "data", 4);
+		header_size = 56;
+	} else {
+		data_size += 4; /* Advertise more PCM than is present. */
+	}
+	header[32] = (unsigned char)align;
+	recording_test_write_le32(header + 24, (uint32_t)rate);
+	recording_test_write_le32(header + 28, (uint32_t)rate * align);
+	recording_test_write_le32(header + 4, header_size - 8 + data_size);
+	recording_test_write_le32(header + header_size - 4, data_size);
+	file = fopen(path, "wb");
+	if (!BC_ASSERT_PTR_NOT_NULL(file)) return FALSE;
+	ok = fwrite(header, 1, header_size, file) == header_size &&
+	     fwrite(data, 1, sizeof(data), file) == sizeof(data);
+	ok = fclose(file) == 0 && ok;
+	return BC_ASSERT_TRUE(ok);
+}
+
 static void separate_recording_reject_incompatible_file(void) {
 	char *name = ms_tester_get_random_filename("recording-incompatible-", ".wav");
 	char *path = bc_tester_file(name);
@@ -2194,6 +2246,21 @@ static void separate_recording_reject_incompatible_file(void) {
 	BC_ASSERT_EQUAL(audio_stream_mixed_record_start(stream), -1, int, "%d");
 	BC_ASSERT_TRUE(recording_file_digest(path, &after));
 	BC_ASSERT_TRUE(before == after);
+	{
+		int rate = 0;
+		if (BC_ASSERT_TRUE(ms_filter_call_method(stream->recorder, MS_FILTER_GET_SAMPLE_RATE, &rate) == 0)) {
+			for (int variant = 0; variant < 4; ++variant) {
+				if (!write_incompatible_stereo_wav(path, rate, variant)) goto cleanup;
+				if (!BC_ASSERT_TRUE(recording_file_digest(path, &before))) goto cleanup;
+				if (!BC_ASSERT_TRUE(audio_stream_mixed_record_start(stream) == -1)) {
+					audio_stream_mixed_record_stop(stream);
+					goto cleanup;
+				}
+				BC_ASSERT_TRUE(recording_file_digest(path, &after));
+				BC_ASSERT_TRUE(before == after);
+			}
+		}
+	}
 	BC_ASSERT_EQUAL(audio_stream_set_mixed_record_file(stream, raw_path), 0, int, "%d");
 	BC_ASSERT_EQUAL(audio_stream_mixed_record_start(stream), -1, int, "%d");
 	BC_ASSERT_FALSE(recording_file_digest(raw_path, &after));
