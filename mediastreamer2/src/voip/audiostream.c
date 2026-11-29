@@ -2183,6 +2183,11 @@ static void audio_stream_workaround_mkv_crash(AudioStream *st) {
 	}
 }
 
+static bool_t recording_video_formats_match(const MSFmtDescriptor *existing, const MSFmtDescriptor *incoming) {
+	return existing && incoming && existing->type == MSVideo && incoming->type == MSVideo &&
+	       existing->rate == incoming->rate && strcasecmp(existing->encoding, incoming->encoding) == 0;
+}
+
 /* Appending stereo to a mono recording would corrupt its channel layout.
  * Inspect an existing file without modifying it before opening the recorder. */
 static bool_t separate_recording_can_append(AudioStream *stream, MSFilter *recorder) {
@@ -2202,11 +2207,23 @@ static bool_t separate_recording_can_append(AudioStream *stream, MSFilter *recor
 			compatible = ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &audio_format) == 0 &&
 			             audio_format.fmt && audio_format.fmt->nchannels == 2 &&
 			             audio_format.fmt->rate == 48000 && strcasecmp(audio_format.fmt->encoding, "opus") == 0;
-			/* Do not invoke the legacy workaround that deletes audio-only files
-			 * when video is added. Preserve the existing recording instead. */
-			if (compatible && stream->videostream && ms_filter_get_id(recorder) == MS_MKV_RECORDER_ID) {
-				compatible = ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &video_format) == 0 &&
-				             video_format.fmt != NULL;
+			/* Validate the actual recorder input, not just the presence of a video track.
+			 * An unconfigured video input must not be appended to an existing MKV
+			 * when a video stream is linked. The legacy workaround deletes audio-only files. */
+			if (compatible && ms_filter_get_id(recorder) == MS_MKV_RECORDER_ID) {
+				MSPinFormat incoming = {0};
+				compatible = ms_filter_call_method(recorder, MS_FILTER_GET_INPUT_FMT, &incoming) == 0;
+				if (compatible && (stream->videostream || incoming.fmt)) {
+					compatible = ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &video_format) == 0 &&
+					             recording_video_formats_match(video_format.fmt, incoming.fmt);
+					if (compatible && stream->videostream) {
+						MSPinFormat source = {0};
+						compatible = stream->av_recorder.video_input &&
+						             ms_filter_call_method(stream->av_recorder.video_input, MS_FILTER_GET_OUTPUT_FMT,
+						                                   &source) == 0 &&
+						             recording_video_formats_match(incoming.fmt, source.fmt);
+					}
+				}
 			}
 			ms_filter_call_method_noarg(player, MS_PLAYER_CLOSE);
 		}
@@ -2807,7 +2824,7 @@ static void configure_av_recorder(AudioStream *stream) {
 	}
 }
 
-void audio_stream_link_video(AudioStream *stream, VideoStream *video) {
+int audio_stream_link_video_with_status(AudioStream *stream, VideoStream *video) {
 	bool_t reopen = FALSE;
 	stream->videostream = video;
 	video->audiostream = stream;
@@ -2829,9 +2846,15 @@ void audio_stream_link_video(AudioStream *stream, VideoStream *video) {
 		ms_filter_call_method(video->recorder_output, MS_ITC_SINK_CONNECT, stream->av_recorder.video_input);
 		configure_av_recorder(stream);
 	}
-	if (reopen) {
-		audio_stream_mixed_record_start(stream);
+	if (reopen && audio_stream_mixed_record_start(stream) != 0) {
+		ms_error("AudioStream[%p]: recording stopped because it could not be restarted after linking video.", stream);
+		return -1;
 	}
+	return 0;
+}
+
+void audio_stream_link_video(AudioStream *stream, VideoStream *video) {
+	(void)audio_stream_link_video_with_status(stream, video);
 }
 
 void audio_stream_unlink_video(AudioStream *stream, VideoStream *video) {
