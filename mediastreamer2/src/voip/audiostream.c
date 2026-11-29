@@ -615,7 +615,6 @@ void audio_stream_iterate(AudioStream *stream) {
 		if (changed) {
 			ms_error("Separate recording stopped: the video codec or clock rate changed.");
 			audio_stream_mixed_record_stop(stream);
-			configure_av_recorder(stream);
 		}
 	}
 }
@@ -1034,7 +1033,8 @@ static void
 video_input_updated(void *stream, BCTBX_UNUSED(MSFilter *f), unsigned int event_id, BCTBX_UNUSED(void *arg)) {
 	if (event_id == MS_FILTER_OUTPUT_FMT_CHANGED) {
 		ms_message("Video ITC source updated.");
-		configure_av_recorder((AudioStream *)stream);
+		/* Separate recording configures a locked format snapshot at start. */
+		if (!((AudioStream *)stream)->separate_recording_channels) configure_av_recorder((AudioStream *)stream);
 	}
 }
 
@@ -2306,6 +2306,7 @@ int audio_stream_mixed_record_start(AudioStream *st) {
 		MSRecorderState state;
 		MSAudioMixerCtl mctl = {0};
 		MSFilter *recorder = get_recorder(st);
+		bool_t guard_armed = FALSE;
 
 		if (recorder == NULL) return -1;
 		if (st->separate_recording_channels && !st->recorder_tee) {
@@ -2333,27 +2334,40 @@ int audio_stream_mixed_record_start(AudioStream *st) {
 		}
 		ms_filter_call_method(recorder, MS_RECORDER_GET_STATE, &state);
 		if (st->separate_recording_channels && state == MSRecorderRunning) return 0;
+		if (st->separate_recording_channels && recorder == st->av_recorder.recorder && st->av_recorder.video_input) {
+			MSItcFormatLock lock = {TRUE, NULL};
+			MSPinFormat pinfmt = {0};
+			if (ms_filter_call_method(st->av_recorder.video_input, MS_ITC_SOURCE_LOCK_FORMAT, &lock) != 0) return -1;
+			guard_armed = TRUE;
+			if (st->videostream) {
+				pinfmt.fmt = lock.fmt;
+				if (ms_filter_call_method(recorder, MS_FILTER_SET_INPUT_FMT, &pinfmt) != 0) goto start_failed;
+			}
+		}
 		if (state == MSRecorderClosed) {
 			if (st->separate_recording_channels && !separate_recording_can_append(st, recorder)) {
 				ms_error("Cannot append separate recording channels to an incompatible existing file.");
-				return -1;
+				goto start_failed;
 			}
-			if (ms_filter_call_method(recorder, MS_RECORDER_OPEN, st->recorder_file) == -1) return -1;
+			if (ms_filter_call_method(recorder, MS_RECORDER_OPEN, st->recorder_file) == -1) goto start_failed;
 		}
 		if (ms_filter_call_method_noarg(recorder, MS_RECORDER_START) != 0 && st->separate_recording_channels) {
 			ms_filter_call_method_noarg(recorder, MS_RECORDER_CLOSE);
-			return -1;
+			goto start_failed;
 		}
 		ms_filter_call_method(st->recv_tee, MS_TEE_UNMUTE, &pin);
 		mctl.pin = pin;
 		mctl.param.enabled = TRUE;
 		ms_filter_call_method(st->outbound_mixer, MS_AUDIO_MIXER_ENABLE_OUTPUT, &mctl);
-		if (st->separate_recording_channels && recorder == st->av_recorder.recorder && st->av_recorder.video_input) {
-			bool_t lock = TRUE;
-			ms_filter_call_method(st->av_recorder.video_input, MS_ITC_SOURCE_LOCK_FORMAT, &lock);
-		}
 		if (st->videostream) video_stream_enable_recording(st->videostream, TRUE);
 		return 0;
+
+	start_failed:
+		if (guard_armed) {
+			MSItcFormatLock lock = {FALSE, NULL};
+			ms_filter_call_method(st->av_recorder.video_input, MS_ITC_SOURCE_LOCK_FORMAT, &lock);
+		}
+		return -1;
 	}
 	return -1;
 }
@@ -2373,7 +2387,7 @@ int audio_stream_mixed_record_stop(AudioStream *st) {
 		ms_filter_call_method_noarg(recorder, MS_RECORDER_PAUSE);
 		ms_filter_call_method_noarg(recorder, MS_RECORDER_CLOSE);
 		if (st->separate_recording_channels && recorder == st->av_recorder.recorder && st->av_recorder.video_input) {
-			bool_t lock = FALSE;
+			MSItcFormatLock lock = {FALSE, NULL};
 			ms_filter_call_method(st->av_recorder.video_input, MS_ITC_SOURCE_LOCK_FORMAT, &lock);
 		}
 	}
@@ -2893,14 +2907,9 @@ bool_t audio_stream_zrtp_enabled(const AudioStream *stream) {
 static void configure_av_recorder(AudioStream *stream) {
 	if (stream->av_recorder.video_input && stream->av_recorder.recorder) {
 		MSPinFormat pinfmt = {0};
+		/* Separate recording configures the recorder from its locked snapshot. */
+		if (stream->separate_recording_channels) return;
 		ms_filter_call_method(stream->av_recorder.video_input, MS_FILTER_GET_OUTPUT_FMT, &pinfmt);
-		if (stream->separate_recording_channels) {
-			MSRecorderState state = MSRecorderClosed;
-			ms_filter_call_method(stream->av_recorder.recorder, MS_RECORDER_GET_STATE, &state);
-			/* The ITC guard blocks incompatible packets immediately. Do not
-			 * reconfigure an open track from the video ticker callback. */
-			if (state != MSRecorderClosed) return;
-		}
 		if (pinfmt.fmt) {
 			ms_message("Configuring av recorder with video format %s", ms_fmt_descriptor_to_string(pinfmt.fmt));
 			pinfmt.pin = 0;
