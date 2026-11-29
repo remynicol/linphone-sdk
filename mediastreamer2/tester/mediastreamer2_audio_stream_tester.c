@@ -1754,6 +1754,8 @@ static void measure_recording_block(RecordingSpectrum *spectrum, mblk_t *block, 
 static void check_recording_channels(const char *path, MSFilterId player_id, bool_t separate, bool_t with_video) {
 	MSFilter *player = ms_factory_create_filter(_factory, player_id);
 	MSFilter *decoder = NULL;
+	MSFilter *video_decoder = NULL, *video_sink = NULL;
+	unsigned decoded_video_frames = 0;
 	MSFilter *sink = ms_factory_create_filter(_factory, MS_VOID_SINK_ID);
 	MSTicker ticker = {0};
 	MSPinFormat audio_format = {0};
@@ -1777,6 +1779,11 @@ static void check_recording_channels(const char *path, MSFilterId player_id, boo
 		if (BC_ASSERT_PTR_NOT_NULL(video_format.fmt)) {
 			BC_ASSERT_EQUAL(video_format.fmt->type, MSVideo, int, "%d");
 			BC_ASSERT_TRUE(strcasecmp(video_format.fmt->encoding, "vp8") == 0);
+			video_decoder = ms_factory_create_decoder(_factory, video_format.fmt->encoding);
+			video_sink = ms_factory_create_filter(_factory, MS_VOID_SINK_ID);
+			if (!BC_ASSERT_PTR_NOT_NULL(video_decoder) || !BC_ASSERT_PTR_NOT_NULL(video_sink)) goto cleanup;
+			ms_filter_link(player, 0, video_decoder, 0);
+			ms_filter_link(video_decoder, 0, video_sink, 0);
 		}
 	}
 	if (compressed) {
@@ -1797,17 +1804,25 @@ static void check_recording_channels(const char *path, MSFilterId player_id, boo
 	linked = TRUE;
 	ms_filter_preprocess(player, &ticker);
 	if (decoder) ms_filter_preprocess(decoder, &ticker);
+	if (video_decoder) ms_filter_preprocess(video_decoder, &ticker);
 	preprocessed = TRUE;
 	ms_filter_call_method(player, MS_PLAYER_GET_DURATION, &duration);
 	/* Recording was stopped and resumed; both segments must have survived. */
 	BC_ASSERT_GREATER_STRICT(duration, 1800, int, "%d");
 	if (!BC_ASSERT_TRUE(ms_filter_call_method_noarg(player, MS_PLAYER_START) == 0)) goto cleanup;
-	for (int i = 0; i < 500; ++i) {
+	for (int i = 0; i < MAX(500, duration / ticker.interval + 100); ++i) {
 		MSPlayerState state;
 		mblk_t *block;
 		ticker.time += ticker.interval;
 		ms_filter_process(player);
 		if (decoder) ms_filter_process(decoder);
+		if (video_decoder) {
+			ms_filter_process(video_decoder);
+			while ((block = ms_queue_get(video_sink->inputs[0])) != NULL) {
+				++decoded_video_frames;
+				freemsg(block);
+			}
+		}
 		while ((block = ms_queue_get(sink->inputs[0])) != NULL) {
 			measure_recording_block(&spectrum, block, rate, channels);
 			freemsg(block);
@@ -1817,6 +1832,7 @@ static void check_recording_channels(const char *path, MSFilterId player_id, boo
 		/* The WAV player's asynchronous reader must get CPU time. */
 		if (!compressed) ms_usleep(10000);
 	}
+	if (with_video) BC_ASSERT_GREATER_STRICT(decoded_video_frames, 0u, unsigned, "%u");
 	BC_ASSERT_GREATER_STRICT(spectrum.frames, (size_t)rate, size_t, "%zu");
 	BC_ASSERT_GREATER_STRICT(spectrum.power[0][0], 1e9, double, "%f");
 	if (separate) {
@@ -1833,7 +1849,14 @@ cleanup:
 	if (preprocessed) {
 		ms_filter_postprocess(player);
 		if (decoder) ms_filter_postprocess(decoder);
+		if (video_decoder) ms_filter_postprocess(video_decoder);
 	}
+	if (video_decoder && video_sink && video_decoder->inputs[0]) {
+		ms_filter_unlink(player, 0, video_decoder, 0);
+		ms_filter_unlink(video_decoder, 0, video_sink, 0);
+	}
+	if (video_decoder) ms_filter_destroy(video_decoder);
+	if (video_sink) ms_filter_destroy(video_sink);
 	if (linked) {
 		if (decoder) {
 			ms_filter_unlink(player, audio_format.pin, decoder, 0);
