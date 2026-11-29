@@ -1912,6 +1912,12 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 	wait_for_until(&local->ms, &remote->ms, &dummy, 1, 300);
 	for (int i = 0; i < 2; ++i) {
 		if (!BC_ASSERT_TRUE(audio_stream_mixed_record_start(local) == 0)) goto cleanup;
+#ifdef VIDEO_ENABLED
+		/* The recorder waits for an intra frame after each start. The test
+		 * does not negotiate RTCP feedback, so request one directly from the
+		 * remote encoder instead of relying on its periodic key frames. */
+		if (with_video) video_stream_send_vfu(remote_video);
+#endif
 		wait_for_until(&local->ms, &remote->ms, &dummy, 1, with_video ? 2000 : 1300);
 		BC_ASSERT_EQUAL(audio_stream_mixed_record_stop(local), 0, int, "%d");
 		wait_for_until(&local->ms, &remote->ms, &dummy, 1, 300);
