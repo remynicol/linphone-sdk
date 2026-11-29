@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      SDK_SHA: 912474d10eb00e93f37d2dcc4c34eb69d195ea21
+      SDK_SHA: c13068511191890da09a2e42b0f4711654c7777c
       CCACHE_DIR: /home/runner/.cache/linphone-recording-ccache
       CCACHE_MAXSIZE: 2G
       CMAKE_C_COMPILER_LAUNCHER: ccache
@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 912474d10eb00e93f37d2dcc4c34eb69d195ea21
+          ref: c13068511191890da09a2e42b0f4711654c7777c
           fetch-depth: 0
           persist-credentials: false
       - name: Fetch SDK dependencies
@@ -56,8 +56,11 @@ jobs:
           test -n "$tester"
           export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib:$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib64:${LD_LIBRARY_PATH:-}"
           mkdir -p "$RUNNER_TEMP/recording-results"
+          failed=0
           run_test() {
-            "$tester" --resource-dir "$GITHUB_WORKSPACE/mediastreamer2/tester" --writable-dir "$RUNNER_TEMP/recording-results" --suite "$1" --test "$2" 2>&1 | tee -a "$RUNNER_TEMP/recording-tests.log"
+            if ! "$tester" --resource-dir "$GITHUB_WORKSPACE/mediastreamer2/tester" --writable-dir "$RUNNER_TEMP/recording-results" --suite "$1" --test "$2" 2>&1 | tee -a "$RUNNER_TEMP/recording-tests.log"; then
+              failed=1
+            fi
           }
           run_test 'Basic Audio' 'Separate two mono inputs into stereo channels'
           run_test 'Basic Audio' 'Mix two mono files into one stereo file'
@@ -70,6 +73,7 @@ jobs:
           run_test 'AudioStream' 'Separate audio channels with MKV video'
           run_test 'AudioStream' 'Separate audio channels with SMFF video'
           if grep -E 'Recording format or Opus unavailable in this build|VP8 unavailable in this build|Video unavailable in this build' "$RUNNER_TEMP/recording-tests.log"; then exit 1; fi
+          exit "$failed"
       - name: Cache statistics
         if: always()
         run: ccache --show-stats || true
