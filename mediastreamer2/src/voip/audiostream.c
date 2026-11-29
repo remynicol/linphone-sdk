@@ -2183,6 +2183,47 @@ static void audio_stream_workaround_mkv_crash(AudioStream *st) {
 	}
 }
 
+/* Appending stereo to a mono recording would corrupt its channel layout.
+ * Inspect an existing file without modifying it before opening the recorder. */
+static bool_t separate_recording_can_append(AudioStream *stream, MSFilter *recorder) {
+	MSFilter *player;
+	bool_t compatible = FALSE;
+
+	if (bctbx_file_exist(stream->recorder_file) != 0) return TRUE;
+	if (recorder == stream->av_recorder.recorder) {
+		MSPinFormat audio_format = {0};
+		MSPinFormat video_format = {0};
+		player = ms_factory_create_filter(stream->ms.factory, MS_MKV_PLAYER_ID);
+		if (!player) return FALSE;
+		audio_format.pin = 1;
+		if (ms_filter_call_method(player, MS_PLAYER_OPEN, stream->recorder_file) == 0) {
+			compatible = ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &audio_format) == 0 &&
+			             audio_format.fmt && audio_format.fmt->nchannels == 2 &&
+			             audio_format.fmt->rate == 48000 && strcasecmp(audio_format.fmt->encoding, "opus") == 0;
+			/* Do not invoke the legacy workaround that deletes audio-only files
+			 * when video is added. Preserve the existing recording instead. */
+			if (compatible && stream->videostream) {
+				compatible = ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &video_format) == 0 &&
+				             video_format.fmt != NULL;
+			}
+			ms_filter_call_method_noarg(player, MS_PLAYER_CLOSE);
+		}
+	} else {
+		int channels = 0, rate = 0, recording_rate = 0;
+		player = ms_factory_create_filter(stream->ms.factory, MS_FILE_PLAYER_ID);
+		if (!player) return FALSE;
+		if (ms_filter_call_method(player, MS_FILE_PLAYER_OPEN, stream->recorder_file) == 0) {
+			compatible = ms_filter_call_method(player, MS_FILTER_GET_NCHANNELS, &channels) == 0 &&
+			             ms_filter_call_method(player, MS_FILTER_GET_SAMPLE_RATE, &rate) == 0 &&
+			             ms_filter_call_method(recorder, MS_FILTER_GET_SAMPLE_RATE, &recording_rate) == 0 &&
+			             channels == 2 && rate == recording_rate;
+			ms_filter_call_method_noarg(player, MS_FILE_PLAYER_CLOSE);
+		}
+	}
+	ms_filter_destroy(player);
+	return compatible;
+}
+
 int audio_stream_mixed_record_start(AudioStream *st) {
 	if (st->recorder && st->recorder_file) {
 		int pin = 1;
@@ -2198,12 +2239,26 @@ int audio_stream_mixed_record_start(AudioStream *st) {
 			ms_error("Cannot record separate channels with the current audio stream or recording format.");
 			return -1;
 		}
-		audio_stream_workaround_mkv_crash(st);
+		if (st->separate_recording_channels) {
+			if (recorder == st->recorder && !ms_path_ends_with(st->recorder_file, ".wav")) {
+				ms_error("Separate PCM recording requires a WAV file.");
+				return -1;
+			}
+		} else {
+			audio_stream_workaround_mkv_crash(st);
+		}
 		ms_filter_call_method(recorder, MS_RECORDER_GET_STATE, &state);
 		if (state == MSRecorderClosed) {
+			if (st->separate_recording_channels && !separate_recording_can_append(st, recorder)) {
+				ms_error("Cannot append separate recording channels to an incompatible existing file.");
+				return -1;
+			}
 			if (ms_filter_call_method(recorder, MS_RECORDER_OPEN, st->recorder_file) == -1) return -1;
 		}
-		ms_filter_call_method_noarg(recorder, MS_RECORDER_START);
+		if (ms_filter_call_method_noarg(recorder, MS_RECORDER_START) != 0 && st->separate_recording_channels) {
+			ms_filter_call_method_noarg(recorder, MS_RECORDER_CLOSE);
+			return -1;
+		}
 		ms_filter_call_method(st->recv_tee, MS_TEE_UNMUTE, &pin);
 		mctl.pin = pin;
 		mctl.param.enabled = TRUE;
