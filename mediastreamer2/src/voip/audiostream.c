@@ -19,6 +19,8 @@
  */
 
 #include "bctoolbox/defs.h"
+#include "bctoolbox/vfs.h"
+#include <limits.h>
 #include "mediastreamer2/msfilter.h"
 #include "ortp/port.h"
 
@@ -2195,14 +2197,51 @@ static bool_t recording_video_formats_match(const MSFmtDescriptor *existing, con
 	       existing->rate == incoming->rate && strcasecmp(existing->encoding, incoming->encoding) == 0;
 }
 
-/* Appending stereo to a mono recording would corrupt its channel layout.
+static uint32_t recording_wav_le32(const uint8_t *p) {
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* MSFileRec rewrites a fixed 44-byte PCM16 header at close. Only append to
+ * a file with that exact layout, rather than relying on the permissive player. */
+static bool_t separate_recording_wav_can_append(AudioStream *stream, MSFilter *recorder) {
+	uint8_t header[44];
+	int rate = 0;
+	uint32_t data_size, riff_size;
+	ssize_t file_size;
+	bool_t compatible = FALSE;
+	bctbx_vfs_file_t *file = bctbx_file_open(bctbx_vfs_get_default(), stream->recorder_file, "r");
+	if (!file) return FALSE;
+	file_size = bctbx_file_size(file);
+	if (ms_filter_call_method(recorder, MS_FILTER_GET_SAMPLE_RATE, &rate) != 0 || rate <= 0 ||
+	    bctbx_file_read2(file, header, sizeof(header)) != sizeof(header)) goto end;
+	data_size = recording_wav_le32(header + 40);
+	riff_size = recording_wav_le32(header + 4);
+	/* Accept the historical MSFileRec RIFF size (data + 32) as well as
+	 * the standard RIFF size (data + 36). Neither may exceed the file. */
+	compatible = memcmp(header, "RIFF", 4) == 0 && memcmp(header + 8, "WAVEfmt ", 8) == 0 &&
+	             recording_wav_le32(header + 16) == 16 &&
+	             recording_wav_le32(header + 20) == 0x00020001 &&
+	             recording_wav_le32(header + 24) == (uint32_t)rate &&
+	             recording_wav_le32(header + 28) == (uint32_t)rate * 4 &&
+	             recording_wav_le32(header + 32) == 0x00100004 &&
+	             memcmp(header + 36, "data", 4) == 0 &&
+	             data_size > 0 && data_size % 4 == 0 && data_size <= INT_MAX - 44 &&
+	             file_size == (ssize_t)data_size + 44 &&
+	             (riff_size == data_size + 32 || riff_size == data_size + 36);
+end:
+	bctbx_file_close(file);
+	return compatible;
+}
+
+/* Appending stereo to an incompatible recording would corrupt its layout.
  * Inspect an existing file without modifying it before opening the recorder. */
 static bool_t separate_recording_can_append(AudioStream *stream, MSFilter *recorder) {
 	MSFilter *player;
 	bool_t compatible = FALSE;
 
 	if (bctbx_file_exist(stream->recorder_file) != 0) return TRUE;
-	if (recorder == stream->av_recorder.recorder) {
+	if (recorder != stream->av_recorder.recorder) return separate_recording_wav_can_append(stream, recorder);
+	{
 		MSPinFormat audio_format = {0};
 		MSPinFormat video_format = {0};
 		player = ms_factory_create_filter(stream->ms.factory, ms_filter_get_id(recorder) == MS_SMFF_RECORDER_ID
@@ -2217,12 +2256,19 @@ static bool_t separate_recording_can_append(AudioStream *stream, MSFilter *recor
 			/* Validate the actual recorder input, not just the presence of a video track.
 			 * An unconfigured video input must not be appended to an existing MKV
 			 * when a video stream is linked. The legacy workaround deletes audio-only files. */
-			if (compatible && ms_filter_get_id(recorder) == MS_MKV_RECORDER_ID) {
+			if (compatible) {
 				MSPinFormat incoming = {0};
+				bool_t mkv = ms_filter_get_id(recorder) == MS_MKV_RECORDER_ID;
 				compatible = ms_filter_call_method(recorder, MS_FILTER_GET_INPUT_FMT, &incoming) == 0;
 				if (compatible && (stream->videostream || incoming.fmt)) {
 					compatible = ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &video_format) == 0 &&
-					             recording_video_formats_match(video_format.fmt, incoming.fmt);
+					             (video_format.fmt ? recording_video_formats_match(video_format.fmt, incoming.fmt)
+					                               : !mkv && incoming.fmt != NULL);
+					/* SMFF can add a missing track, unlike the legacy MKV recorder.
+					 * Its existing track lookup also requires an exact codec name. */
+					if (compatible && !mkv && video_format.fmt) {
+						compatible = strcmp(video_format.fmt->encoding, incoming.fmt->encoding) == 0;
+					}
 					if (compatible && stream->videostream) {
 						MSPinFormat source = {0};
 						compatible = stream->av_recorder.video_input &&
@@ -2233,17 +2279,6 @@ static bool_t separate_recording_can_append(AudioStream *stream, MSFilter *recor
 				}
 			}
 			ms_filter_call_method_noarg(player, MS_PLAYER_CLOSE);
-		}
-	} else {
-		int channels = 0, rate = 0, recording_rate = 0;
-		player = ms_factory_create_filter(stream->ms.factory, MS_FILE_PLAYER_ID);
-		if (!player) return FALSE;
-		if (ms_filter_call_method(player, MS_FILE_PLAYER_OPEN, stream->recorder_file) == 0) {
-			compatible = ms_filter_call_method(player, MS_FILTER_GET_NCHANNELS, &channels) == 0 &&
-			             ms_filter_call_method(player, MS_FILTER_GET_SAMPLE_RATE, &rate) == 0 &&
-			             ms_filter_call_method(recorder, MS_FILTER_GET_SAMPLE_RATE, &recording_rate) == 0 &&
-			             channels == 2 && rate == recording_rate;
-			ms_filter_call_method_noarg(player, MS_FILE_PLAYER_CLOSE);
 		}
 	}
 	ms_filter_destroy(player);
