@@ -1855,12 +1855,12 @@ static void check_incompatible_mkv_video_append(AudioStream *stream, const char 
 	MSFmtDescriptor wrong_rate;
 	uint64_t before = 0, after = 0;
 	if (!BC_ASSERT_TRUE(recording_file_digest(path, &before))) return;
-	if (!BC_ASSERT_EQUAL(ms_filter_call_method(recorder, MS_FILTER_GET_INPUT_FMT, &original), 0, int, "%d") ||
+	if (!BC_ASSERT_TRUE(ms_filter_call_method(recorder, MS_FILTER_GET_INPUT_FMT, &original) == 0) ||
 	    !BC_ASSERT_PTR_NOT_NULL(original.fmt)) return;
 
 	/* Inject a different video codec without requiring another RTP encoder. */
 	incompatible.fmt = ms_factory_get_video_format(_factory, "H264", original.fmt->vsize, original.fmt->fps, NULL);
-	if (BC_ASSERT_EQUAL(ms_filter_call_method(recorder, MS_FILTER_SET_INPUT_FMT, &incompatible), 0, int, "%d")) {
+	if (BC_ASSERT_TRUE(ms_filter_call_method(recorder, MS_FILTER_SET_INPUT_FMT, &incompatible) == 0)) {
 		BC_ASSERT_EQUAL(audio_stream_mixed_record_start(stream), -1, int, "%d");
 		BC_ASSERT_TRUE(recording_file_digest(path, &after));
 		BC_ASSERT_TRUE(before == after);
@@ -1868,7 +1868,7 @@ static void check_incompatible_mkv_video_append(AudioStream *stream, const char 
 	wrong_rate = *original.fmt;
 	wrong_rate.rate /= 2;
 	incompatible.fmt = ms_factory_get_format(_factory, &wrong_rate);
-	if (BC_ASSERT_EQUAL(ms_filter_call_method(recorder, MS_FILTER_SET_INPUT_FMT, &incompatible), 0, int, "%d")) {
+	if (BC_ASSERT_TRUE(ms_filter_call_method(recorder, MS_FILTER_SET_INPUT_FMT, &incompatible) == 0)) {
 		BC_ASSERT_EQUAL(audio_stream_mixed_record_start(stream), -1, int, "%d");
 		BC_ASSERT_TRUE(recording_file_digest(path, &after));
 		BC_ASSERT_TRUE(before == after);
