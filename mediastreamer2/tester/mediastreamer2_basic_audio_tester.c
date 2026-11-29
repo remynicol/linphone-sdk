@@ -666,7 +666,7 @@ static void put_constant_pcm(MSQueue *queue, int16_t sample, size_t count) {
 static void check_stereo_pcm(MSQueue *queue, int16_t left, int16_t right, size_t count, size_t right_count) {
 	mblk_t *block = ms_queue_get(queue);
 	if (!BC_ASSERT_PTR_NOT_NULL(block)) return;
-	if (BC_ASSERT_EQUAL(msgdsize(block), count * 2 * sizeof(int16_t), size_t, "%zu")) {
+	if (BC_ASSERT_TRUE(msgdsize(block) == count * 2 * sizeof(int16_t))) {
 		for (size_t i = 0; i < count; ++i) {
 			int16_t samples[2];
 			memcpy(samples, block->b_rptr + i * sizeof(samples), sizeof(samples));

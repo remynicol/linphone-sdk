@@ -1756,7 +1756,7 @@ static void check_recording_channels(const char *path, MSFilterId player_id, boo
 	MSFilter *decoder = NULL;
 	MSFilter *sink = ms_factory_create_filter(_factory, MS_VOID_SINK_ID);
 	MSTicker ticker = {0};
-	MSPinFormat format = {0};
+	MSPinFormat audio_format = {0};
 	RecordingSpectrum spectrum = {{{0}}, 0};
 	int channels = separate ? 2 : 1, rate = 8000;
 	int duration = 0;
@@ -1764,34 +1764,34 @@ static void check_recording_channels(const char *path, MSFilterId player_id, boo
 	bool_t linked = FALSE;
 	bool_t preprocessed = FALSE;
 	ticker.interval = 10;
-	format.pin = compressed ? 1 : 0;
+	audio_format.pin = compressed ? 1 : 0;
 
 	if (!BC_ASSERT_PTR_NOT_NULL(player) || !BC_ASSERT_PTR_NOT_NULL(sink)) goto cleanup;
-	if (!BC_ASSERT_EQUAL(ms_filter_call_method(player, MS_PLAYER_OPEN, (void *)path), 0, int, "%d")) goto cleanup;
-	if (!BC_ASSERT_EQUAL(ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &format), 0, int, "%d") ||
-	    !BC_ASSERT_PTR_NOT_NULL(format.fmt)) goto cleanup;
-	if (!BC_ASSERT_EQUAL(format.fmt->nchannels, channels, int, "%d")) goto cleanup;
+	if (!BC_ASSERT_TRUE(ms_filter_call_method(player, MS_PLAYER_OPEN, (void *)path) == 0)) goto cleanup;
+	if (!BC_ASSERT_TRUE(ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &audio_format) == 0) ||
+	    !BC_ASSERT_PTR_NOT_NULL(audio_format.fmt)) goto cleanup;
+	if (!BC_ASSERT_TRUE(audio_format.fmt->nchannels == channels)) goto cleanup;
 	if (with_video) {
 		MSPinFormat video_format = {0};
-		BC_ASSERT_EQUAL(ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &video_format), 0, int, "%d");
+		BC_ASSERT_TRUE(ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &video_format) == 0);
 		if (BC_ASSERT_PTR_NOT_NULL(video_format.fmt)) {
 			BC_ASSERT_EQUAL(video_format.fmt->type, MSVideo, int, "%d");
 			BC_ASSERT_TRUE(strcasecmp(video_format.fmt->encoding, "vp8") == 0);
 		}
 	}
 	if (compressed) {
-		BC_ASSERT_STRING_EQUAL(format.fmt->encoding, "opus");
-		BC_ASSERT_EQUAL(format.fmt->rate, 48000, int, "%d");
+		BC_ASSERT_STRING_EQUAL(audio_format.fmt->encoding, "opus");
+		BC_ASSERT_EQUAL(audio_format.fmt->rate, 48000, int, "%d");
 		rate = 48000;
 		decoder = ms_factory_create_filter(_factory, MS_OPUS_DEC_ID);
 		if (!BC_ASSERT_PTR_NOT_NULL(decoder)) goto cleanup;
 		ms_filter_call_method(decoder, MS_FILTER_SET_SAMPLE_RATE, &rate);
 		ms_filter_call_method(decoder, MS_FILTER_SET_NCHANNELS, &channels);
 		ms_filter_call_method(decoder, MS_FILTER_ADD_FMTP, "plc=0");
-		ms_filter_link(player, format.pin, decoder, 0);
+		ms_filter_link(player, audio_format.pin, decoder, 0);
 		ms_filter_link(decoder, 0, sink, 0);
 	} else {
-		rate = format.fmt->rate;
+		rate = audio_format.fmt->rate;
 		ms_filter_link(player, 0, sink, 0);
 	}
 	linked = TRUE;
@@ -1801,7 +1801,7 @@ static void check_recording_channels(const char *path, MSFilterId player_id, boo
 	ms_filter_call_method(player, MS_PLAYER_GET_DURATION, &duration);
 	/* Recording was stopped and resumed; both segments must have survived. */
 	BC_ASSERT_GREATER_STRICT(duration, 1800, int, "%d");
-	if (!BC_ASSERT_EQUAL(ms_filter_call_method_noarg(player, MS_PLAYER_START), 0, int, "%d")) goto cleanup;
+	if (!BC_ASSERT_TRUE(ms_filter_call_method_noarg(player, MS_PLAYER_START) == 0)) goto cleanup;
 	for (int i = 0; i < 500; ++i) {
 		MSPlayerState state;
 		mblk_t *block;
@@ -1836,7 +1836,7 @@ cleanup:
 	}
 	if (linked) {
 		if (decoder) {
-			ms_filter_unlink(player, format.pin, decoder, 0);
+			ms_filter_unlink(player, audio_format.pin, decoder, 0);
 			ms_filter_unlink(decoder, 0, sink, 0);
 		} else ms_filter_unlink(player, 0, sink, 0);
 	}
@@ -1862,7 +1862,7 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 	bool_t recorded = FALSE;
 	MSFilter *player_probe = ms_factory_create_filter(_factory, player_id);
 	if (!player_probe || (player_id != MS_FILE_PLAYER_ID && !ms_factory_codec_supported(_factory, "opus"))) {
-		BC_PASS("Recording format or Opus unavailable in this build");
+		BC_PASS("Recording audio_format or Opus unavailable in this build");
 		goto cleanup;
 	}
 	if (with_video) {
@@ -1885,11 +1885,11 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 	audio_stream_set_features(remote, 0);
 	if (separate) BC_ASSERT_EQUAL(audio_stream_enable_separate_recording_channels(local, TRUE), 0, int, "%d");
 	BC_ASSERT_EQUAL(audio_stream_set_mixed_record_file(local, record_file), 0, int, "%d");
-	if (!BC_ASSERT_EQUAL(audio_stream_start_with_files(remote, profile, "127.0.0.1", MARIELLE_RTP_PORT,
-	                                                  MARIELLE_RTCP_PORT, 0, 50, remote_file, NULL), 0, int, "%d"))
+	if (!BC_ASSERT_TRUE(audio_stream_start_with_files(remote, profile, "127.0.0.1", MARIELLE_RTP_PORT,
+	                                                  MARIELLE_RTCP_PORT, 0, 50, remote_file, NULL) == 0))
 		goto cleanup;
-	if (!BC_ASSERT_EQUAL(audio_stream_start_with_files(local, profile, "127.0.0.1", MARGAUX_RTP_PORT,
-	                                                  MARGAUX_RTCP_PORT, 0, 50, local_file, NULL), 0, int, "%d"))
+	if (!BC_ASSERT_TRUE(audio_stream_start_with_files(local, profile, "127.0.0.1", MARGAUX_RTP_PORT,
+	                                                  MARGAUX_RTCP_PORT, 0, 50, local_file, NULL) == 0))
 		goto cleanup;
 	BC_ASSERT_EQUAL(audio_stream_enable_separate_recording_channels(local, !separate), -1, int, "%d");
 #ifdef VIDEO_ENABLED
@@ -1913,7 +1913,7 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 #endif
 	wait_for_until(&local->ms, &remote->ms, &dummy, 1, 300);
 	for (int i = 0; i < 2; ++i) {
-		if (!BC_ASSERT_EQUAL(audio_stream_mixed_record_start(local), 0, int, "%d")) goto cleanup;
+		if (!BC_ASSERT_TRUE(audio_stream_mixed_record_start(local) == 0)) goto cleanup;
 		wait_for_until(&local->ms, &remote->ms, &dummy, 1, with_video ? 2000 : 1300);
 		BC_ASSERT_EQUAL(audio_stream_mixed_record_stop(local), 0, int, "%d");
 		wait_for_until(&local->ms, &remote->ms, &dummy, 1, 300);
@@ -1999,8 +1999,8 @@ static void separate_recording_reject_incompatible_file(void) {
 	audio_stream_set_features(stream, AUDIO_STREAM_FEATURE_MIXED_RECORDING);
 	BC_ASSERT_EQUAL(audio_stream_enable_separate_recording_channels(stream, TRUE), 0, int, "%d");
 	BC_ASSERT_EQUAL(audio_stream_set_mixed_record_file(stream, path), 0, int, "%d");
-	if (!BC_ASSERT_EQUAL(audio_stream_start_with_files(stream, profile, "127.0.0.1", MARGAUX_RTP_PORT,
-	                                                  MARGAUX_RTCP_PORT, 0, 50, NULL, NULL), 0, int, "%d"))
+	if (!BC_ASSERT_TRUE(audio_stream_start_with_files(stream, profile, "127.0.0.1", MARGAUX_RTP_PORT,
+	                                                  MARGAUX_RTCP_PORT, 0, 50, NULL, NULL) == 0))
 		goto cleanup;
 	BC_ASSERT_EQUAL(audio_stream_mixed_record_start(stream), -1, int, "%d");
 	BC_ASSERT_TRUE(recording_file_digest(path, &after));
