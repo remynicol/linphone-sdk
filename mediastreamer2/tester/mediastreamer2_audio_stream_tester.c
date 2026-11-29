@@ -1751,7 +1751,7 @@ static void measure_recording_block(RecordingSpectrum *spectrum, mblk_t *block, 
 	spectrum->frames += frames;
 }
 
-static void check_recording_channels(const char *path, MSFilterId player_id, bool_t separate) {
+static void check_recording_channels(const char *path, MSFilterId player_id, bool_t separate, bool_t with_video) {
 	MSFilter *player = ms_factory_create_filter(_factory, player_id);
 	MSFilter *decoder = NULL;
 	MSFilter *sink = ms_factory_create_filter(_factory, MS_VOID_SINK_ID);
@@ -1771,6 +1771,14 @@ static void check_recording_channels(const char *path, MSFilterId player_id, boo
 	if (!BC_ASSERT_EQUAL(ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &format), 0, int, "%d") ||
 	    !BC_ASSERT_PTR_NOT_NULL(format.fmt)) goto cleanup;
 	if (!BC_ASSERT_EQUAL(format.fmt->nchannels, channels, int, "%d")) goto cleanup;
+	if (with_video) {
+		MSPinFormat video_format = {0};
+		BC_ASSERT_EQUAL(ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &video_format), 0, int, "%d");
+		if (BC_ASSERT_PTR_NOT_NULL(video_format.fmt)) {
+			BC_ASSERT_EQUAL(video_format.fmt->type, MSVideo, int, "%d");
+			BC_ASSERT_TRUE(strcasecmp(video_format.fmt->encoding, "vp8") == 0);
+		}
+	}
 	if (compressed) {
 		BC_ASSERT_STRING_EQUAL(format.fmt->encoding, "opus");
 		BC_ASSERT_EQUAL(format.fmt->rate, 48000, int, "%d");
@@ -1810,14 +1818,14 @@ static void check_recording_channels(const char *path, MSFilterId player_id, boo
 		if (!compressed) ms_usleep(10000);
 	}
 	BC_ASSERT_GREATER_STRICT(spectrum.frames, (size_t)rate, size_t, "%zu");
-	BC_ASSERT_GREATER_STRICT(spectrum.power[0][0], 1.0, double, "%f");
+	BC_ASSERT_GREATER_STRICT(spectrum.power[0][0], 1e9, double, "%f");
 	if (separate) {
-		BC_ASSERT_GREATER_STRICT(spectrum.power[1][1], 1.0, double, "%f");
+		BC_ASSERT_GREATER_STRICT(spectrum.power[1][1], 1e9, double, "%f");
 		/* At least 10 dB discrimination, allowing for lossy Opus coding. */
 		BC_ASSERT_GREATER_STRICT(spectrum.power[0][0], 10.0 * spectrum.power[0][1], double, "%f");
 		BC_ASSERT_GREATER_STRICT(spectrum.power[1][1], 10.0 * spectrum.power[1][0], double, "%f");
 	} else {
-		BC_ASSERT_GREATER_STRICT(spectrum.power[0][1], 1.0, double, "%f");
+		BC_ASSERT_GREATER_STRICT(spectrum.power[0][1], 1e9, double, "%f");
 	}
 
 cleanup:
@@ -1837,8 +1845,12 @@ cleanup:
 	if (sink) ms_filter_destroy(sink);
 }
 
-static void mixed_recording_channels(const char *extension, MSFilterId player_id, bool_t separate) {
+static void mixed_recording_channels(const char *extension, MSFilterId player_id, bool_t separate, bool_t with_video) {
 	AudioStream *local = NULL, *remote = NULL;
+#ifdef VIDEO_ENABLED
+	VideoStream *local_video = NULL, *remote_video = NULL;
+	bool_t video_linked = FALSE;
+#endif
 	RtpProfile *profile = NULL;
 	char *local_name = ms_tester_get_random_filename("recording-local-", ".wav");
 	char *remote_name = ms_tester_get_random_filename("recording-remote-", ".wav");
@@ -1852,6 +1864,17 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 	if (!player_probe || (player_id != MS_FILE_PLAYER_ID && !ms_factory_codec_supported(_factory, "opus"))) {
 		BC_PASS("Recording format or Opus unavailable in this build");
 		goto cleanup;
+	}
+	if (with_video) {
+#ifdef VIDEO_ENABLED
+		if (!ms_factory_codec_supported(_factory, "vp8")) {
+			BC_PASS("VP8 unavailable in this build");
+			goto cleanup;
+		}
+#else
+		BC_PASS("Video unavailable in this build");
+		goto cleanup;
+#endif
 	}
 	if (!write_recording_test_tone(local_file, 400) || !write_recording_test_tone(remote_file, 900)) goto cleanup;
 	local = audio_stream_new2(_factory, "127.0.0.1", MARIELLE_RTP_PORT, MARIELLE_RTCP_PORT);
@@ -1869,20 +1892,44 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 	                                                  MARGAUX_RTCP_PORT, 0, 50, local_file, NULL), 0, int, "%d"))
 		goto cleanup;
 	BC_ASSERT_EQUAL(audio_stream_enable_separate_recording_channels(local, !separate), -1, int, "%d");
+#ifdef VIDEO_ENABLED
+	if (with_video) {
+		MSWebCam *camera = mediastreamer2_tester_get_mire(_factory);
+		if (!BC_ASSERT_PTR_NOT_NULL(camera)) goto cleanup;
+		rtp_profile_set_payload(profile, VP8_PAYLOAD_TYPE, &payload_type_vp8);
+		local_video = video_stream_new2(_factory, "127.0.0.1", base_port + 9, base_port + 10);
+		remote_video = video_stream_new2(_factory, "127.0.0.1", base_port + 11, base_port + 12);
+		video_stream_set_display_filter_name(local_video, "MSVoidSink");
+		video_stream_set_display_filter_name(remote_video, "MSVoidSink");
+		if (!BC_ASSERT_EQUAL(video_stream_start(local_video, profile, "127.0.0.1", base_port + 11,
+		                                       "127.0.0.1", base_port + 12, VP8_PAYLOAD_TYPE, 50, camera),
+		                     0, int, "%d")) goto cleanup;
+		if (!BC_ASSERT_EQUAL(video_stream_start(remote_video, profile, "127.0.0.1", base_port + 9,
+		                                       "127.0.0.1", base_port + 10, VP8_PAYLOAD_TYPE, 50, camera),
+		                     0, int, "%d")) goto cleanup;
+		audio_stream_link_video(local, local_video);
+		video_linked = TRUE;
+	}
+#endif
 	wait_for_until(&local->ms, &remote->ms, &dummy, 1, 300);
 	for (int i = 0; i < 2; ++i) {
 		if (!BC_ASSERT_EQUAL(audio_stream_mixed_record_start(local), 0, int, "%d")) goto cleanup;
-		wait_for_until(&local->ms, &remote->ms, &dummy, 1, 1300);
+		wait_for_until(&local->ms, &remote->ms, &dummy, 1, with_video ? 2000 : 1300);
 		BC_ASSERT_EQUAL(audio_stream_mixed_record_stop(local), 0, int, "%d");
 		wait_for_until(&local->ms, &remote->ms, &dummy, 1, 300);
 	}
 	recorded = TRUE;
 
 cleanup:
+#ifdef VIDEO_ENABLED
+	if (video_linked) audio_stream_unlink_video(local, local_video);
+	if (local_video) video_stream_stop(local_video);
+	if (remote_video) video_stream_stop(remote_video);
+#endif
 	if (local) audio_stream_stop(local);
 	if (remote) audio_stream_stop(remote);
 	if (profile) rtp_profile_destroy(profile);
-	if (recorded) check_recording_channels(record_file, player_id, separate);
+	if (recorded) check_recording_channels(record_file, player_id, separate, with_video);
 	if (player_probe) ms_filter_destroy(player_probe);
 	unlink(local_file);
 	unlink(remote_file);
@@ -1896,22 +1943,36 @@ cleanup:
 }
 
 static void mixed_recording_default_mono(void) {
-	mixed_recording_channels(".wav", MS_FILE_PLAYER_ID, FALSE);
+	mixed_recording_channels(".wav", MS_FILE_PLAYER_ID, FALSE, FALSE);
 }
 
 static void separate_recording_wav(void) {
-	mixed_recording_channels(".wav", MS_FILE_PLAYER_ID, TRUE);
+	mixed_recording_channels(".wav", MS_FILE_PLAYER_ID, TRUE, FALSE);
 }
 
 static void separate_recording_mkv(void) {
-	mixed_recording_channels(".mkv", MS_MKV_PLAYER_ID, TRUE);
+	mixed_recording_channels(".mkv", MS_MKV_PLAYER_ID, TRUE, FALSE);
 }
 
 static void separate_recording_smff(void) {
-	mixed_recording_channels(".smff", MS_SMFF_PLAYER_ID, TRUE);
+	mixed_recording_channels(".smff", MS_SMFF_PLAYER_ID, TRUE, FALSE);
 }
 
+#ifdef VIDEO_ENABLED
+static void separate_recording_video_mkv(void) {
+	mixed_recording_channels(".mkv", MS_MKV_PLAYER_ID, TRUE, TRUE);
+}
+
+static void separate_recording_video_smff(void) {
+	mixed_recording_channels(".smff", MS_SMFF_PLAYER_ID, TRUE, TRUE);
+}
+#endif
+
 static test_t tests[] = {
+#ifdef VIDEO_ENABLED
+    TEST_NO_TAG("Separate audio channels with MKV video", separate_recording_video_mkv),
+    TEST_NO_TAG("Separate audio channels with SMFF video", separate_recording_video_smff),
+#endif
     TEST_NO_TAG("Mixed recording defaults to mono", mixed_recording_default_mono),
     TEST_NO_TAG("Separate recording channels WAV", separate_recording_wav),
     TEST_NO_TAG("Separate recording channels MKV", separate_recording_mkv),
