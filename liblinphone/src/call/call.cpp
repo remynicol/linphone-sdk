@@ -229,7 +229,15 @@ bool Call::initiateOutgoing(const string &subject, const std::shared_ptr<const C
 }
 
 void Call::iterate(time_t currentRealTime, bool oneSecondElapsed) {
-	getActiveSession()->iterate(currentRealTime, oneSecondElapsed);
+	auto session = getActiveSession();
+	session->iterate(currentRealTime, oneSecondElapsed);
+	auto media = dynamic_pointer_cast<MediaSession>(session);
+	if (!media || getActiveSession() != session) return;
+	auto *params = media->getPrivate();
+	if (params->recordingStopNotificationPending && getState() == CallSession::State::StreamsRunning) {
+		params->recordingStopNotificationPending = false;
+		if (!media->isRecording()) updateRecordState(SalMediaRecordOff);
+	}
 }
 
 void Call::notifyRinging() {
@@ -1009,7 +1017,8 @@ void Call::sendVfuRequest() {
 }
 
 void Call::updateRecordState(SalMediaRecord state) {
-	if (linphone_core_is_record_aware_enabled(getCore()->getCCore()) && getRemoteParams()->recordAwareEnabled()) {
+	if (linphone_core_is_record_aware_enabled(getCore()->getCCore()) && getRemoteParams() &&
+	    getRemoteParams()->recordAwareEnabled()) {
 		if (getState() == CallSession::State::StreamsRunning) {
 			MediaSessionParams params(*getParams());
 			params.setRecordingState(state);
@@ -1031,7 +1040,9 @@ void Call::startRecording() {
 }
 
 void Call::stopRecording() {
-	static_pointer_cast<MediaSession>(getActiveSession())->stopRecording();
+	auto media = static_pointer_cast<MediaSession>(getActiveSession());
+	media->stopRecording();
+	media->getPrivate()->recordingStopNotificationPending = false;
 	updateRecordState(SalMediaRecordOff);
 }
 
