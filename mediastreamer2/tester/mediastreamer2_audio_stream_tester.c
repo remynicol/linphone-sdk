@@ -26,6 +26,7 @@
 #include "mediastreamer2/mediastream.h"
 #include "mediastreamer2/msfileplayer.h"
 #include "mediastreamer2/msfilerec.h"
+#include "mediastreamer2/msitc.h"
 #include "mediastreamer2/msrtp.h"
 #include "mediastreamer2/mstonedetector.h"
 #include "mediastreamer2/msutils.h"
@@ -1898,6 +1899,29 @@ static void check_incompatible_video_append(AudioStream *stream, const char *pat
 	}
 	BC_ASSERT_EQUAL(ms_filter_call_method(recorder, MS_FILTER_SET_INPUT_FMT, &original), 0, int, "%d");
 }
+static void check_live_video_format_change(AudioStream *local, AudioStream *remote, VideoStream *video,
+                                           VideoStream *remote_video, const char *path) {
+	MSPinFormat original = {0}, changed = {0};
+	int dummy = 0;
+	uint64_t before = 0, after = 0;
+	if (!BC_ASSERT_TRUE(ms_filter_call_method(local->av_recorder.video_input, MS_FILTER_GET_OUTPUT_FMT, &original) == 0) ||
+	    !BC_ASSERT_PTR_NOT_NULL(original.fmt)) return;
+	if (!BC_ASSERT_TRUE(audio_stream_mixed_record_start(local) == 0)) return;
+	video_stream_send_vfu(remote_video);
+	wait_for_until(&local->ms, &remote->ms, &dummy, 1, 1200);
+	BC_ASSERT_TRUE(audio_stream_mixed_record_is_running(local));
+	/* Announce a different codec on the real recording ITC sink, while
+	 * the existing video packets are still being produced. */
+	changed.fmt = ms_factory_get_video_format(_factory, "H264", original.fmt->vsize, original.fmt->fps, NULL);
+	BC_ASSERT_EQUAL(ms_filter_call_method(video->recorder_output, MS_FILTER_SET_INPUT_FMT, &changed), 0, int, "%d");
+	audio_stream_iterate(local);
+	BC_ASSERT_FALSE(audio_stream_mixed_record_is_running(local));
+	BC_ASSERT_TRUE(recording_file_digest(path, &before));
+	BC_ASSERT_EQUAL(audio_stream_mixed_record_start(local), -1, int, "%d");
+	BC_ASSERT_TRUE(recording_file_digest(path, &after));
+	BC_ASSERT_TRUE(before == after);
+	BC_ASSERT_EQUAL(ms_filter_call_method(video->recorder_output, MS_FILTER_SET_INPUT_FMT, &original), 0, int, "%d");
+}
 #endif
 
 static void check_late_recording_format(AudioStream *local, AudioStream *remote, bool_t smff) {
@@ -2074,6 +2098,7 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 #ifdef VIDEO_ENABLED
 	if (with_video && !add_video_during_recording && !no_video_packets) {
 		check_incompatible_video_append(local, record_file);
+		check_live_video_format_change(local, remote, local_video, remote_video, record_file);
 	}
 #endif
 	recorded = TRUE;
