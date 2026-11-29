@@ -1900,6 +1900,40 @@ static void check_incompatible_mkv_video_append(AudioStream *stream, const char 
 }
 #endif
 
+static void check_late_recording_format(AudioStream *local, AudioStream *remote, bool_t smff) {
+	const char *extensions[] = {".wav", smff ? ".smff" : ".mka", smff ? ".mkv" : ".smff"};
+	MSFilterId players[] = {MS_FILE_PLAYER_ID, smff ? MS_SMFF_PLAYER_ID : MS_MKV_PLAYER_ID, MS_FILE_PLAYER_ID};
+	int dummy = 0;
+	for (int i = 0; i < 3; ++i) {
+		char *name = ms_tester_get_random_filename("recording-format-change-", extensions[i]);
+		char *path = bc_tester_file(name);
+		BC_ASSERT_EQUAL(audio_stream_set_mixed_record_file(local, path), 0, int, "%d");
+		if (i == 2) {
+			uint64_t digest = 0;
+			BC_ASSERT_EQUAL(audio_stream_mixed_record_start(local), -1, int, "%d");
+			BC_ASSERT_FALSE(recording_file_digest(path, &digest));
+		} else if (BC_ASSERT_TRUE(audio_stream_mixed_record_start(local) == 0)) {
+			MSFilter *player = ms_factory_create_filter(_factory, players[i]);
+			MSPinFormat audio = {0};
+			wait_for_until(&local->ms, &remote->ms, &dummy, 1, 700);
+			BC_ASSERT_EQUAL(audio_stream_mixed_record_stop(local), 0, int, "%d");
+			if (BC_ASSERT_PTR_NOT_NULL(player)) {
+				audio.pin = i == 0 ? 0 : 1;
+				if (BC_ASSERT_TRUE(ms_filter_call_method(player, MS_PLAYER_OPEN, path) == 0)) {
+					BC_ASSERT_EQUAL(ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &audio), 0, int, "%d");
+					if (BC_ASSERT_PTR_NOT_NULL(audio.fmt)) BC_ASSERT_EQUAL(audio.fmt->nchannels, 2, int, "%d");
+					ms_filter_call_method_noarg(player, MS_PLAYER_CLOSE);
+				}
+				ms_filter_destroy(player);
+			}
+		}
+		audio_stream_set_mixed_record_file(local, NULL);
+		unlink(path);
+		bctbx_free(path);
+		bctbx_free(name);
+	}
+}
+
 static void mixed_recording_channels(const char *extension, MSFilterId player_id, bool_t separate, bool_t with_video,
                                      bool_t add_video_during_recording, bool_t use_rtcp_feedback) {
 	AudioStream *local = NULL, *remote = NULL;
@@ -2019,6 +2053,25 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 	}
 #endif
 	recorded = TRUE;
+	if (!with_video && separate && player_id != MS_FILE_PLAYER_ID) {
+		check_late_recording_format(local, remote, player_id == MS_SMFF_PLAYER_ID);
+	}
+	if (!separate && player_id != MS_FILE_PLAYER_ID) {
+		uint64_t before = 0, after = 0;
+		audio_stream_stop(local);
+		local = NULL;
+		if (!BC_ASSERT_TRUE(recording_file_digest(record_file, &before))) goto cleanup;
+		local = audio_stream_new2(_factory, "127.0.0.1", MARIELLE_RTP_PORT, MARIELLE_RTCP_PORT);
+		audio_stream_set_features(local, AUDIO_STREAM_FEATURE_MIXED_RECORDING);
+		BC_ASSERT_EQUAL(audio_stream_enable_separate_recording_channels(local, TRUE), 0, int, "%d");
+		BC_ASSERT_EQUAL(audio_stream_set_mixed_record_file(local, record_file), 0, int, "%d");
+		if (!BC_ASSERT_TRUE(audio_stream_start_with_files(local, profile, "127.0.0.1", MARGAUX_RTP_PORT,
+		                                                  MARGAUX_RTCP_PORT, 0, 50, local_file, NULL) == 0))
+			goto cleanup;
+		BC_ASSERT_EQUAL(audio_stream_mixed_record_start(local), -1, int, "%d");
+		BC_ASSERT_TRUE(recording_file_digest(record_file, &after));
+		BC_ASSERT_TRUE(before == after);
+	}
 
 cleanup:
 #ifdef VIDEO_ENABLED
@@ -2044,6 +2097,14 @@ cleanup:
 
 static void mixed_recording_default_mono(void) {
 	mixed_recording_channels(".wav", MS_FILE_PLAYER_ID, FALSE, FALSE, FALSE, FALSE);
+}
+
+static void separate_recording_reject_mono_mkv(void) {
+	mixed_recording_channels(".mkv", MS_MKV_PLAYER_ID, FALSE, FALSE, FALSE, FALSE);
+}
+
+static void separate_recording_reject_mono_smff(void) {
+	mixed_recording_channels(".smff", MS_SMFF_PLAYER_ID, FALSE, FALSE, FALSE, FALSE);
 }
 
 static void separate_recording_wav(void) {
@@ -2137,6 +2198,8 @@ static test_t tests[] = {
     TEST_NO_TAG("Separate audio channels with SMFF video", separate_recording_video_smff),
 #endif
     TEST_NO_TAG("Mixed recording defaults to mono", mixed_recording_default_mono),
+    TEST_NO_TAG("Reject mono MKV append in separate recording", separate_recording_reject_mono_mkv),
+    TEST_NO_TAG("Reject mono SMFF append in separate recording", separate_recording_reject_mono_smff),
     TEST_NO_TAG("Separate recording channels WAV", separate_recording_wav),
     TEST_NO_TAG("Separate recording channels MKV", separate_recording_mkv),
     TEST_NO_TAG("Separate recording channels SMFF", separate_recording_smff),
