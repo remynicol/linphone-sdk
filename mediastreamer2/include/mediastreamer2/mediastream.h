@@ -1790,6 +1790,13 @@ MS2_PUBLIC void video_stream_set_fps(VideoStream *stream, float fps);
 MS2_PUBLIC void audio_stream_link_video(AudioStream *stream, VideoStream *video);
 
 /**
+ * Link the streams as above, reporting a failure to restart an open recording.
+ * The video stream remains linked on failure, but recording has stopped.
+ * @return 0 on success, -1 if recording could not be restarted.
+ */
+MS2_PUBLIC int audio_stream_link_video_with_status(AudioStream *stream, VideoStream *video);
+
+/**
  * Unlink the audio stream from the video stream.
  * This must be done if the video stream is about to be stopped.
  **/
