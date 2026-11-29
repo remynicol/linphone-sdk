@@ -663,7 +663,7 @@ static void put_constant_pcm(MSQueue *queue, int16_t sample, size_t count) {
 	ms_queue_put(queue, block);
 }
 
-static void check_stereo_pcm(MSQueue *queue, int16_t left, int16_t right, size_t count) {
+static void check_stereo_pcm(MSQueue *queue, int16_t left, int16_t right, size_t count, size_t right_count) {
 	mblk_t *block = ms_queue_get(queue);
 	if (!BC_ASSERT_PTR_NOT_NULL(block)) return;
 	if (BC_ASSERT_EQUAL(msgdsize(block), count * 2 * sizeof(int16_t), size_t, "%zu")) {
@@ -671,7 +671,7 @@ static void check_stereo_pcm(MSQueue *queue, int16_t left, int16_t right, size_t
 			int16_t samples[2];
 			memcpy(samples, block->b_rptr + i * sizeof(samples), sizeof(samples));
 			BC_ASSERT_EQUAL(samples[0], left, int, "%d");
-			BC_ASSERT_EQUAL(samples[1], right, int, "%d");
+			BC_ASSERT_EQUAL(samples[1], i < right_count ? right : 0, int, "%d");
 		}
 	}
 	freemsg(block);
@@ -700,22 +700,35 @@ static void two_mono_channel_separation(void) {
 	put_constant_pcm(adapter->inputs[0], 1234, frames);
 	put_constant_pcm(adapter->inputs[1], -2345, frames);
 	ms_filter_process(adapter);
-	check_stereo_pcm(sink->inputs[0], 1234, -2345, frames);
+	check_stereo_pcm(sink->inputs[0], 1234, -2345, frames, frames);
 
 	put_constant_pcm(adapter->inputs[0], 1234, frames);
 	ms_filter_process(adapter);
-	check_stereo_pcm(sink->inputs[0], 1234, 0, frames);
+	check_stereo_pcm(sink->inputs[0], 1234, 0, frames, frames);
 
 	put_constant_pcm(adapter->inputs[1], -2345, frames);
 	ms_filter_process(adapter);
-	check_stereo_pcm(sink->inputs[0], 0, -2345, frames);
+	check_stereo_pcm(sink->inputs[0], 0, -2345, frames, frames);
+	ms_filter_postprocess(adapter);
+
+	/* A partial frame must be consumed once and padded, not replayed later. */
+	ms_filter_preprocess(adapter, &ticker);
+	put_constant_pcm(adapter->inputs[0], 1234, frames);
+	put_constant_pcm(adapter->inputs[1], -2345, frames / 2);
+	ms_filter_process(adapter);
+	check_stereo_pcm(sink->inputs[0], 1234, -2345, frames, frames / 2);
+	put_constant_pcm(adapter->inputs[0], 1234, frames);
+	ms_filter_process(adapter);
+	check_stereo_pcm(sink->inputs[0], 1234, 0, frames, frames);
+	ms_filter_process(adapter);
+	BC_ASSERT_TRUE(ms_queue_empty(sink->inputs[0]));
 	ms_filter_postprocess(adapter);
 
 	/* Reattaching the graph must not retain old audio. */
 	ms_filter_preprocess(adapter, &ticker);
 	put_constant_pcm(adapter->inputs[1], 3456, frames);
 	ms_filter_process(adapter);
-	check_stereo_pcm(sink->inputs[0], 0, 3456, frames);
+	check_stereo_pcm(sink->inputs[0], 0, 3456, frames, frames);
 	ms_filter_postprocess(adapter);
 
 	ms_filter_unlink(left, 0, adapter, 0);

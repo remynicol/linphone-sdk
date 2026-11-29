@@ -2252,6 +2252,7 @@ int audio_stream_mixed_record_start(AudioStream *st) {
 			audio_stream_workaround_mkv_crash(st);
 		}
 		ms_filter_call_method(recorder, MS_RECORDER_GET_STATE, &state);
+		if (st->separate_recording_channels && state == MSRecorderRunning) return 0;
 		if (state == MSRecorderClosed) {
 			if (st->separate_recording_channels && !separate_recording_can_append(st, recorder)) {
 				ms_error("Cannot append separate recording channels to an incompatible existing file.");
