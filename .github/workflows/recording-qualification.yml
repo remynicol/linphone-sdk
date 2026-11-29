@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      SDK_SHA: e3d67a5929cf1ea1eb91e1b314b604588e801088
+      SDK_SHA: 894fe0e3cfd8b6b9ca072ae18e305875971aa1eb
       CCACHE_DIR: /home/runner/.cache/linphone-recording-ccache
       CCACHE_MAXSIZE: 2G
       CMAKE_C_COMPILER_LAUNCHER: ccache
@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: e3d67a5929cf1ea1eb91e1b314b604588e801088
+          ref: 894fe0e3cfd8b6b9ca072ae18e305875971aa1eb
           fetch-depth: 0
           persist-credentials: false
       - name: Fetch SDK dependencies
@@ -44,7 +44,7 @@ jobs:
         run: |
           set -euxo pipefail
           ccache --zero-stats
-          cmake --preset=default -B build-recording -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_UNIT_TESTS=ON -DENABLE_TESTS_COMPONENT=ON -DENABLE_MKV=ON -DENABLE_OPUS=ON -DENABLE_VIDEO=ON -DENABLE_AV1=OFF -DENABLE_OPENH264=OFF -DENABLE_NON_FREE_FEATURES=OFF -DENABLE_QRCODE=OFF -DENABLE_SCREENSHARING=OFF -DENABLE_DOC=OFF -DENABLE_STRICT=OFF -DBUILD_LIBLINPHONE=OFF -DBUILD_BELLESIP=OFF -DENABLE_CXX_WRAPPER=OFF -DENABLE_TOOLS=OFF
+          cmake --preset=default -B build-recording -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_UNIT_TESTS=ON -DENABLE_TESTS_COMPONENT=ON -DENABLE_MKV=ON -DENABLE_OPUS=ON -DENABLE_VIDEO=ON -DENABLE_VPX=ON -DENABLE_AV1=OFF -DENABLE_OPENH264=OFF -DENABLE_NON_FREE_FEATURES=OFF -DENABLE_QRCODE=OFF -DENABLE_SCREENSHARING=OFF -DENABLE_DOC=OFF -DENABLE_STRICT=OFF -DBUILD_LIBLINPHONE=OFF -DBUILD_BELLESIP=ON -DENABLE_CXX_WRAPPER=OFF -DENABLE_TOOLS=OFF
       - name: Build Mediastreamer2 tester
         run: |
           set -euxo pipefail
@@ -66,7 +66,10 @@ jobs:
           run_test 'AudioStream' 'Separate recording channels WAV'
           run_test 'AudioStream' 'Separate recording channels MKV'
           run_test 'AudioStream' 'Separate recording channels SMFF'
-          if grep -F 'Recording format or Opus unavailable in this build' "$RUNNER_TEMP/recording-tests.log"; then exit 1; fi
+          run_test 'AudioStream' 'Reject incompatible separate recording destination'
+          run_test 'AudioStream' 'Separate audio channels with MKV video'
+          run_test 'AudioStream' 'Separate audio channels with SMFF video'
+          if grep -E 'Recording format or Opus unavailable in this build|VP8 unavailable in this build|Video unavailable in this build' "$RUNNER_TEMP/recording-tests.log"; then exit 1; fi
       - name: Cache statistics
         if: always()
         run: ccache --show-stats || true
