@@ -1697,7 +1697,7 @@ static void voice_activity_detection(void) {
 
 /* Generate deterministic, different mono sources without requiring a sound card. */
 static bool_t write_recording_test_tone(const char *path, int frequency) {
-	const int sample_rate = 8000, frames = 8000 * 8;
+	const int sample_rate = 8000, frames = 8000 * 16;
 	unsigned char header[44] = {
 	    'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ',
 	    16, 0, 0, 0, 1, 0, 1, 0, 0x40, 0x1f, 0, 0, 0x80, 0x3e, 0, 0,
@@ -1810,7 +1810,7 @@ static void check_recording_channels(const char *path, MSFilterId player_id, boo
 	/* Recording was stopped and resumed; both segments must have survived. */
 	BC_ASSERT_GREATER_STRICT(duration, 1800, int, "%d");
 	if (!BC_ASSERT_TRUE(ms_filter_call_method_noarg(player, MS_PLAYER_START) == 0)) goto cleanup;
-	for (int i = 0; i < MAX(500, duration / ticker.interval + 100); ++i) {
+	for (int i = 0; i < MAX(500, duration / (int)ticker.interval + 100); ++i) {
 		MSPlayerState state;
 		mblk_t *block;
 		ticker.time += ticker.interval;
@@ -2024,7 +2024,9 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 			for (int tick = 0; tick < 350; ++tick) {
 				video_stream_iterate(local_video);
 				video_stream_iterate(remote_video);
-				wait_for_until(&local->ms, &remote->ms, &dummy, 1, 10);
+				audio_stream_iterate(local);
+				audio_stream_iterate(remote);
+				ms_usleep(10000);
 			}
 			BC_ASSERT_GREATER_STRICT(remote_video->ms_video_stat.counter_rcvd_fir, fir_before, int, "%d");
 		} else
