@@ -643,6 +643,9 @@ struct _AudioStream {
 	void *audio_route_changed_cb_user_data;
 	bctbx_list_t *bundled_recv_branches; /**< a list of AudioStreamMixedRecvBranch added upon reception of new stream in
 	                                      a locally mixed audio conference */
+	MSFilter *recorder_tee; /**< Distributes separated stereo PCM to both recorders. */
+	bool_t separate_recording_channels;
+	bool_t av_recorder_separate_channels;
 };
 
 /**
@@ -1046,6 +1049,17 @@ MS2_PUBLIC int audio_stream_send_dtmf(AudioStream *stream, char dtmf);
 MS2_PUBLIC bool_t audio_stream_supports_telephone_events(AudioStream *stream);
 
 MS2_PUBLIC MSFilter *audio_stream_get_local_player(AudioStream *stream);
+
+/**
+ * Enable separate local (left) and remote (right) recording channels.
+ * This option must be set before starting the audio stream. It does not
+ * change the channels negotiated for the live call. Requires mono input
+ * branches; recording fails when separation cannot be provided.
+ * Supported recording formats are WAV, Matroska and SMFF with Opus.
+ * Disabled by default.
+ * @return 0 on success, -1 if the stream has already started.
+ */
+MS2_PUBLIC int audio_stream_enable_separate_recording_channels(AudioStream *stream, bool_t enabled);
 
 MS2_PUBLIC int audio_stream_set_mixed_record_file(AudioStream *st, const char *filename);
 
@@ -1774,6 +1788,13 @@ MS2_PUBLIC void video_stream_set_fps(VideoStream *stream, float fps);
  * This is necessary to enable recording of audio & video into a multimedia file.
  */
 MS2_PUBLIC void audio_stream_link_video(AudioStream *stream, VideoStream *video);
+
+/**
+ * Link the streams as above, reporting a failure to restart an open recording.
+ * The video stream remains linked on failure, but recording has stopped.
+ * @return 0 on success, -1 if recording could not be restarted.
+ */
+MS2_PUBLIC int audio_stream_link_video_with_status(AudioStream *stream, VideoStream *video);
 
 /**
  * Unlink the audio stream from the video stream.

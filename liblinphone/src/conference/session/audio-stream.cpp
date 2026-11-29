@@ -248,6 +248,8 @@ void MS2AudioStream::configureAudioStream() {
 	audio_stream_enable_noise_gate(mStream, enabled);
 	audio_stream_enable_noise_suppression(mStream, linphone_core_noise_suppression_enabled(getCCore()));
 	audio_stream_set_features(mStream, linphone_core_get_audio_features(getCCore()));
+	audio_stream_enable_separate_recording_channels(
+	    mStream, !!linphone_config_get_int(linphone_core_get_config(getCCore()), "sound", "recording_separate_channels", 0));
 }
 
 bool MS2AudioStream::prepare() {
@@ -867,7 +869,14 @@ void MS2AudioStream::postConfigureAudioStream(bool muted) {
 	if (linphone_core_dtmf_received_has_listener(getCCore())) {
 		audio_stream_play_received_dtmfs(mStream, false);
 	}
-	if (mRecordActive) startRecording();
+	if (mRecordActive && !startRecording() && mStream->separate_recording_channels) recordingRestartFailed();
+}
+
+void MS2AudioStream::recordingRestartFailed() {
+	mRecordActive = false;
+	getMediaSessionPrivate().getParams()->setRecordingState(SalMediaRecordOff);
+	getMediaSessionPrivate().getCurrentParams()->setRecordingState(SalMediaRecordOff);
+	lError() << "Separate-channel recording could not be restarted; recording has stopped.";
 }
 
 void MS2AudioStream::setupRingbackPlayer() {

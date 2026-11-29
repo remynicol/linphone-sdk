@@ -197,8 +197,9 @@ struct SMFFRecorder {
 		} else {
 			ms_message("Found already existing track.");
 			TrackWriterInterface &tw2 = tw.value();
-			if (tw2.getCodec() != fmt->encoding || tw2.getClockRate() != fmt->rate) {
-				ms_error("Existing track has incompatible codec or clockrate.");
+			if (tw2.getCodec() != fmt->encoding || tw2.getClockRate() != fmt->rate ||
+			    (fmt->type == MSAudio && tw2.getChannels() != fmt->nchannels)) {
+				ms_error("Existing track has incompatible codec, clockrate or channel count.");
 				tw.reset();
 			}
 		}
@@ -314,6 +315,13 @@ static int recorder_open(MSFilter *f, void *data) {
 	SMFFRecorder *rec = getRecorder(f);
 	if (!rec->mFileWriter) return -1;
 	if (rec->mFileWriter->open(filename, true) == -1) return -1;
+	/* Track identifiers belong to the opened file, not to the filter.
+	 * Retain negotiated input formats when opening another file or resuming. */
+	for (auto &ctx : rec->mInputCtxs) {
+		ctx.trackID = (unsigned)-1;
+		ctx.unpacker.reset();
+		ctx.gotKeyFrame = false;
+	}
 	rec->mState = MSRecorderPaused;
 	return 0;
 }

@@ -2260,6 +2260,16 @@ end:
 	return 0;
 }
 
+static int recorder_get_input_fmt(MSFilter *f, void *arg) {
+	MKVRecorder *data = (MKVRecorder *)f->data;
+	MSPinFormat *pinFmt = (MSPinFormat *)arg;
+	if (pinFmt->pin >= f->desc->ninputs) return -1;
+	ms_filter_lock(f);
+	pinFmt->fmt = data->inputDescsList[pinFmt->pin];
+	ms_filter_unlock(f);
+	return 0;
+}
+
 static int recorder_set_input_fmt(MSFilter *f, void *arg) {
 	MKVRecorder *data = (MKVRecorder *)f->data;
 	const MSPinFormat *pinFmt = (const MSPinFormat *)arg;
@@ -2328,6 +2338,7 @@ static MSFilterMethod recorder_methods[] = {{MS_RECORDER_OPEN, recorder_open_fil
                                             {MS_RECORDER_START, recorder_start},
                                             {MS_RECORDER_PAUSE, recorder_stop},
                                             {MS_FILTER_SET_INPUT_FMT, recorder_set_input_fmt},
+                                            {MS_FILTER_GET_INPUT_FMT, recorder_get_input_fmt},
                                             {MS_RECORDER_GET_STATE, recorder_get_state},
                                             {0, NULL}};
 
