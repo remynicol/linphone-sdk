@@ -1872,19 +1872,19 @@ cleanup:
 static bool_t recording_file_digest(const char *path, uint64_t *digest);
 
 #ifdef VIDEO_ENABLED
-static void check_incompatible_video_append(AudioStream *stream, const char *path) {
-	MSFilter *recorder = stream->av_recorder.recorder;
+static void check_incompatible_video_append(AudioStream *stream, VideoStream *video, const char *path) {
+	MSFilter *sink = video->recorder_output;
 	MSPinFormat original = {0};
 	MSPinFormat incompatible = {0};
 	MSFmtDescriptor wrong_rate;
 	uint64_t before = 0, after = 0;
 	if (!BC_ASSERT_TRUE(recording_file_digest(path, &before))) return;
-	if (!BC_ASSERT_TRUE(ms_filter_call_method(recorder, MS_FILTER_GET_INPUT_FMT, &original) == 0) ||
+	if (!BC_ASSERT_TRUE(ms_filter_call_method(stream->av_recorder.video_input, MS_FILTER_GET_OUTPUT_FMT, &original) == 0) ||
 	    !BC_ASSERT_PTR_NOT_NULL(original.fmt)) return;
 
-	/* Inject a different video codec without requiring another RTP encoder. */
+	/* Announce a different video codec without requiring another RTP encoder. */
 	incompatible.fmt = ms_factory_get_video_format(_factory, "H264", original.fmt->vsize, original.fmt->fps, NULL);
-	if (BC_ASSERT_TRUE(ms_filter_call_method(recorder, MS_FILTER_SET_INPUT_FMT, &incompatible) == 0)) {
+	if (BC_ASSERT_TRUE(ms_filter_call_method(sink, MS_FILTER_SET_INPUT_FMT, &incompatible) == 0)) {
 		BC_ASSERT_EQUAL(audio_stream_mixed_record_start(stream), -1, int, "%d");
 		BC_ASSERT_TRUE(recording_file_digest(path, &after));
 		BC_ASSERT_TRUE(before == after);
@@ -1892,12 +1892,12 @@ static void check_incompatible_video_append(AudioStream *stream, const char *pat
 	wrong_rate = *original.fmt;
 	wrong_rate.rate /= 2;
 	incompatible.fmt = ms_factory_get_format(_factory, &wrong_rate);
-	if (BC_ASSERT_TRUE(ms_filter_call_method(recorder, MS_FILTER_SET_INPUT_FMT, &incompatible) == 0)) {
+	if (BC_ASSERT_TRUE(ms_filter_call_method(sink, MS_FILTER_SET_INPUT_FMT, &incompatible) == 0)) {
 		BC_ASSERT_EQUAL(audio_stream_mixed_record_start(stream), -1, int, "%d");
 		BC_ASSERT_TRUE(recording_file_digest(path, &after));
 		BC_ASSERT_TRUE(before == after);
 	}
-	BC_ASSERT_EQUAL(ms_filter_call_method(recorder, MS_FILTER_SET_INPUT_FMT, &original), 0, int, "%d");
+	BC_ASSERT_EQUAL(ms_filter_call_method(sink, MS_FILTER_SET_INPUT_FMT, &original), 0, int, "%d");
 }
 static void check_live_video_format_change(AudioStream *local, AudioStream *remote, VideoStream *video,
                                            VideoStream *remote_video, const char *path) {
@@ -2097,7 +2097,7 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 	}
 #ifdef VIDEO_ENABLED
 	if (with_video && !add_video_during_recording && !no_video_packets) {
-		check_incompatible_video_append(local, record_file);
+		check_incompatible_video_append(local, local_video, record_file);
 		check_live_video_format_change(local, remote, local_video, remote_video, record_file);
 	}
 #endif
