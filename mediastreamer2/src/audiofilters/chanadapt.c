@@ -23,7 +23,8 @@
 #include "mediastreamer2/msticker.h"
 
 /*
- This filter transforms stereo buffers to mono and vice versa.
+ This filter transforms stereo buffers to mono and vice versa, or interleaves
+ two mono inputs into a stereo output.
 */
 
 typedef struct AdapterState {
@@ -52,7 +53,9 @@ static void adapter_uninit(MSFilter *f) {
 
 static void adapter_preprocess(MSFilter *f) {
 	AdapterState *s = (AdapterState *)f->data;
-	if (s->inputchans == 2 && s->outputchans == 1) {
+	/* The two-input mode is selected by the graph topology, not by the
+	 * channel counts used for single-input conversion. */
+	if (f->inputs[0] != NULL && f->inputs[1] != NULL) {
 		s->buffer_size = ((f->ticker->interval * s->sample_rate) / 1000) * 2;
 		s->buffer1 = ms_new(uint8_t, s->buffer_size);
 		s->buffer2 = ms_new(uint8_t, s->buffer_size);
