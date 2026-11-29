@@ -6,6 +6,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Optional separate local (left) and remote (right) audio channels for one-to-one call recording in WAV, Matroska and SMFF, without changing RTP negotiation.
+
 ### Fixed
 - Audio conference: fix ticker offset compensation in MSRtpSend and add compensation in MSRtpRecv when merging calls into a conference.
 
