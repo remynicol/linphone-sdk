@@ -1862,7 +1862,7 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 	bool_t recorded = FALSE;
 	MSFilter *player_probe = ms_factory_create_filter(_factory, player_id);
 	if (!player_probe || (player_id != MS_FILE_PLAYER_ID && !ms_factory_codec_supported(_factory, "opus"))) {
-		BC_PASS("Recording audio_format or Opus unavailable in this build");
+		BC_PASS("Recording format or Opus unavailable in this build");
 		goto cleanup;
 	}
 	if (with_video) {
@@ -1901,12 +1901,10 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 		remote_video = video_stream_new2(_factory, "127.0.0.1", base_port + 11, base_port + 12);
 		video_stream_set_display_filter_name(local_video, "MSVoidSink");
 		video_stream_set_display_filter_name(remote_video, "MSVoidSink");
-		if (!BC_ASSERT_EQUAL(video_stream_start(local_video, profile, "127.0.0.1", base_port + 11,
-		                                       "127.0.0.1", base_port + 12, VP8_PAYLOAD_TYPE, 50, camera),
-		                     0, int, "%d")) goto cleanup;
-		if (!BC_ASSERT_EQUAL(video_stream_start(remote_video, profile, "127.0.0.1", base_port + 9,
-		                                       "127.0.0.1", base_port + 10, VP8_PAYLOAD_TYPE, 50, camera),
-		                     0, int, "%d")) goto cleanup;
+		if (!BC_ASSERT_TRUE(video_stream_start(local_video, profile, "127.0.0.1", base_port + 11,
+		                                       "127.0.0.1", base_port + 12, VP8_PAYLOAD_TYPE, 50, camera) == 0)) goto cleanup;
+		if (!BC_ASSERT_TRUE(video_stream_start(remote_video, profile, "127.0.0.1", base_port + 9,
+		                                       "127.0.0.1", base_port + 10, VP8_PAYLOAD_TYPE, 50, camera) == 0)) goto cleanup;
 		audio_stream_link_video(local, local_video);
 		video_linked = TRUE;
 	}
