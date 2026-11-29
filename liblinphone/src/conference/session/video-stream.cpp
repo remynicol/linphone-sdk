@@ -749,8 +749,11 @@ void MS2VideoStream::render(const OfferAnswerContext &ctx, CallSession::State ta
 					});
 				}
 
-				AudioStream *as = getPeerAudioStream();
-				if (as) audio_stream_link_video(as, mStream);
+				MS2AudioStream *audio = getGroup().lookupMainStreamInterface<MS2AudioStream>(SalAudio);
+				AudioStream *as = audio ? (AudioStream *)audio->getMediaStream() : nullptr;
+				if (as && audio_stream_link_video_with_status(as, mStream) != 0 && as->separate_recording_channels) {
+					audio->recordingRestartFailed();
+				}
 			}
 		}
 	}
