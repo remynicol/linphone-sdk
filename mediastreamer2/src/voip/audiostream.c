@@ -2127,6 +2127,10 @@ int audio_stream_enable_separate_recording_channels(AudioStream *stream, bool_t 
 	return 0;
 }
 
+bool_t audio_stream_separate_recording_channels_enabled(const AudioStream *stream) {
+	return stream->separate_recording_channels;
+}
+
 int audio_stream_set_mixed_record_file(AudioStream *st, const char *filename) {
 	if (!(st->features & AUDIO_STREAM_FEATURE_MIXED_RECORDING)) {
 		if (audio_stream_started(st)) {
@@ -2137,10 +2141,13 @@ int audio_stream_set_mixed_record_file(AudioStream *st, const char *filename) {
 			st->features |= AUDIO_STREAM_FEATURE_MIXED_RECORDING;
 		}
 	}
+	/* Copy before releasing the previous path: callers may pass the current path. */
+	char *new_file = filename ? ms_strdup(filename) : NULL;
 	if (st->recorder_file) {
 		audio_stream_mixed_record_stop(st);
+		ms_free(st->recorder_file);
 	}
-	st->recorder_file = filename ? ms_strdup(filename) : NULL;
+	st->recorder_file = new_file;
 	return 0;
 }
 
@@ -2251,14 +2258,20 @@ int audio_stream_mixed_record_start(AudioStream *st) {
 		MSFilter *recorder = get_recorder(st);
 
 		if (recorder == NULL) return -1;
-		if (st->separate_recording_channels &&
-		    (!st->recorder_tee ||
-		     (recorder == st->av_recorder.recorder &&
-		      (!st->av_recorder_separate_channels ||
-		       (ms_path_ends_with(st->recorder_file, ".smff") !=
-		        (ms_filter_get_id(recorder) == MS_SMFF_RECORDER_ID)))))) {
-			ms_error("Cannot record separate channels with the current audio stream or recording format.");
+		if (st->separate_recording_channels && !st->recorder_tee) {
+			ms_error("Cannot record separate channels with the current audio stream.");
 			return -1;
+		}
+		if (st->separate_recording_channels && recorder == st->av_recorder.recorder) {
+			if (!st->av_recorder_separate_channels) {
+				ms_error("Separate multimedia recording requires stereo Opus support.");
+				return -1;
+			}
+			if (ms_path_ends_with(st->recorder_file, ".smff") !=
+			    (ms_filter_get_id(recorder) == MS_SMFF_RECORDER_ID)) {
+				ms_error("Cannot change between Matroska and SMFF after the audio stream has started.");
+				return -1;
+			}
 		}
 		if (st->separate_recording_channels) {
 			if (recorder == st->recorder && !ms_path_ends_with(st->recorder_file, ".wav")) {
