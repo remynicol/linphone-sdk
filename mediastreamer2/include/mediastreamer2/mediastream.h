@@ -1055,7 +1055,7 @@ MS2_PUBLIC MSFilter *audio_stream_get_local_player(AudioStream *stream);
  * This option must be set before starting the audio stream. It does not
  * change the channels negotiated for the live call. Requires mono input
  * branches; recording fails when separation cannot be provided.
- * Supported recording formats are WAV and Matroska with Opus.
+ * Supported recording formats are WAV, Matroska and SMFF with Opus.
  * Disabled by default.
  * @return 0 on success, -1 if the stream has already started.
  */

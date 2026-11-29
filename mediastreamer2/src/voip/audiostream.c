@@ -2193,7 +2193,9 @@ static bool_t separate_recording_can_append(AudioStream *stream, MSFilter *recor
 	if (recorder == stream->av_recorder.recorder) {
 		MSPinFormat audio_format = {0};
 		MSPinFormat video_format = {0};
-		player = ms_factory_create_filter(stream->ms.factory, MS_MKV_PLAYER_ID);
+		player = ms_factory_create_filter(stream->ms.factory, ms_filter_get_id(recorder) == MS_SMFF_RECORDER_ID
+		                                                       ? MS_SMFF_PLAYER_ID
+		                                                       : MS_MKV_PLAYER_ID);
 		if (!player) return FALSE;
 		audio_format.pin = 1;
 		if (ms_filter_call_method(player, MS_PLAYER_OPEN, stream->recorder_file) == 0) {
@@ -2202,7 +2204,7 @@ static bool_t separate_recording_can_append(AudioStream *stream, MSFilter *recor
 			             audio_format.fmt->rate == 48000 && strcasecmp(audio_format.fmt->encoding, "opus") == 0;
 			/* Do not invoke the legacy workaround that deletes audio-only files
 			 * when video is added. Preserve the existing recording instead. */
-			if (compatible && stream->videostream) {
+			if (compatible && stream->videostream && ms_filter_get_id(recorder) == MS_MKV_RECORDER_ID) {
 				compatible = ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &video_format) == 0 &&
 				             video_format.fmt != NULL;
 			}
@@ -2235,7 +2237,9 @@ int audio_stream_mixed_record_start(AudioStream *st) {
 		if (st->separate_recording_channels &&
 		    (!st->recorder_tee ||
 		     (recorder == st->av_recorder.recorder &&
-		      (ms_filter_get_id(recorder) != MS_MKV_RECORDER_ID || !st->av_recorder_separate_channels)))) {
+		      (!st->av_recorder_separate_channels ||
+		       (ms_path_ends_with(st->recorder_file, ".smff") !=
+		        (ms_filter_get_id(recorder) == MS_SMFF_RECORDER_ID)))))) {
 			ms_error("Cannot record separate channels with the current audio stream or recording format.");
 			return -1;
 		}
