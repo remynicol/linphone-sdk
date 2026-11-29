@@ -248,6 +248,8 @@ void MS2AudioStream::configureAudioStream() {
 	audio_stream_enable_noise_gate(mStream, enabled);
 	audio_stream_enable_noise_suppression(mStream, linphone_core_noise_suppression_enabled(getCCore()));
 	audio_stream_set_features(mStream, linphone_core_get_audio_features(getCCore()));
+	audio_stream_enable_separate_recording_channels(
+	    mStream, !!linphone_config_get_int(linphone_core_get_config(getCCore()), "sound", "recording_separate_channels", 0));
 }
 
 bool MS2AudioStream::prepare() {

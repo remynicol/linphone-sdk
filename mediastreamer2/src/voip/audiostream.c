@@ -30,6 +30,7 @@
 #include "mediastreamer2/flowcontrol.h"
 #include "mediastreamer2/mediastream.h"
 #include "mediastreamer2/msaudiomixer.h"
+#include "mediastreamer2/mschanadapter.h"
 #include "mediastreamer2/mscodecutils.h"
 #include "mediastreamer2/msequalizer.h"
 #include "mediastreamer2/mseventqueue.h"
@@ -377,6 +378,7 @@ static void audio_stream_free(AudioStream *stream) {
 	if (stream->recv_tee) ms_filter_destroy(stream->recv_tee);
 	if (stream->recorder) ms_filter_destroy(stream->recorder);
 	if (stream->recorder_mixer) ms_filter_destroy(stream->recorder_mixer);
+	if (stream->recorder_tee) ms_filter_destroy(stream->recorder_tee);
 	if (stream->local_mixer) ms_filter_destroy(stream->local_mixer);
 	if (stream->local_player) ms_filter_destroy(stream->local_player);
 	if (stream->local_player_resampler) ms_filter_destroy(stream->local_player_resampler);
@@ -1068,6 +1070,17 @@ static void setup_av_recorder(AudioStream *stream, int sample_rate, int nchannel
 			ms_filter_call_method(stream->av_recorder.encoder, MS_FILTER_SET_SAMPLE_RATE, &sample_rate);
 			ms_filter_call_method(stream->av_recorder.encoder, MS_FILTER_GET_SAMPLE_RATE, &got_sr);
 			ms_filter_call_method(stream->av_recorder.encoder, MS_FILTER_SET_NCHANNELS, &nchannels);
+			if (stream->recorder_tee) {
+				int bitrate = 96000;
+				int packet_overhead = 0;
+				/* Force stereo coding instead of using the RTP mono preference or
+				 * allowing Opus to choose mono at low bitrates. */
+				stream->av_recorder_separate_channels =
+				    ms_filter_call_method(stream->av_recorder.encoder, MS_FILTER_SET_OUTPUT_NCHANNELS, &nchannels) == 0 &&
+				    ms_filter_call_method(stream->av_recorder.encoder, MS_FILTER_SET_PACKET_OVERHEAD_SIZE,
+				                          &packet_overhead) == 0 &&
+				    ms_filter_call_method(stream->av_recorder.encoder, MS_FILTER_SET_BITRATE, &bitrate) == 0;
+			}
 			ms_filter_call_method(stream->av_recorder.resampler, MS_FILTER_SET_SAMPLE_RATE, &sample_rate);
 			ms_filter_call_method(stream->av_recorder.resampler, MS_FILTER_SET_OUTPUT_SAMPLE_RATE, &got_sr);
 			ms_filter_call_method(stream->av_recorder.resampler, MS_FILTER_SET_NCHANNELS, &nchannels);
@@ -1085,7 +1098,7 @@ static void setup_av_recorder(AudioStream *stream, int sample_rate, int nchannel
 static void plumb_av_recorder(AudioStream *stream) {
 	MSConnectionHelper ch;
 	ms_connection_helper_start(&ch);
-	ms_connection_helper_link(&ch, stream->recorder_mixer, -1, 1);
+	ms_connection_helper_link(&ch, stream->recorder_tee ? stream->recorder_tee : stream->recorder_mixer, -1, 1);
 	ms_connection_helper_link(&ch, stream->av_recorder.resampler, 0, 0);
 	ms_connection_helper_link(&ch, stream->av_recorder.encoder, 0, 0);
 	ms_connection_helper_link(&ch, stream->av_recorder.recorder, 1, -1);
@@ -1097,7 +1110,7 @@ static void unplumb_av_recorder(AudioStream *stream) {
 	MSConnectionHelper ch;
 	MSRecorderState rstate;
 	ms_connection_helper_start(&ch);
-	ms_connection_helper_unlink(&ch, stream->recorder_mixer, -1, 1);
+	ms_connection_helper_unlink(&ch, stream->recorder_tee ? stream->recorder_tee : stream->recorder_mixer, -1, 1);
 	ms_connection_helper_unlink(&ch, stream->av_recorder.resampler, 0, 0);
 	ms_connection_helper_unlink(&ch, stream->av_recorder.encoder, 0, 0);
 	ms_connection_helper_unlink(&ch, stream->av_recorder.recorder, 1, -1);
@@ -1117,12 +1130,33 @@ static void setup_recorder(AudioStream *stream, int sample_rate, int nchannels) 
 	MSAudioMixerCtl mctl = {0};
 
 	stream->recorder = ms_factory_create_filter(stream->ms.factory, MS_FILE_REC_ID);
-	stream->recorder_mixer = ms_factory_create_filter(stream->ms.factory, MS_AUDIO_MIXER_ID);
 	stream->recv_tee = ms_factory_create_filter(stream->ms.factory, MS_TEE_ID);
 
-	ms_filter_call_method(stream->recorder_mixer, MS_AUDIO_MIXER_ENABLE_CONFERENCE_MODE, &val);
-	ms_filter_call_method(stream->recorder_mixer, MS_FILTER_SET_SAMPLE_RATE, &sample_rate);
-	ms_filter_call_method(stream->recorder_mixer, MS_FILTER_SET_NCHANNELS, &nchannels);
+	if (stream->separate_recording_channels && nchannels == 1) {
+		stream->recorder_mixer = ms_factory_create_filter(stream->ms.factory, MS_CHANNEL_ADAPTER_ID);
+		stream->recorder_tee = ms_factory_create_filter(stream->ms.factory, MS_TEE_ID);
+		if (!stream->recorder_mixer || !stream->recorder_tee) {
+			if (stream->recorder_mixer) ms_filter_destroy(stream->recorder_mixer);
+			if (stream->recorder_tee) ms_filter_destroy(stream->recorder_tee);
+			stream->recorder_mixer = NULL;
+			stream->recorder_tee = NULL;
+		}
+	}
+
+	if (stream->recorder_tee) {
+		int recording_channels = 2;
+		ms_filter_call_method(stream->recorder_mixer, MS_FILTER_SET_SAMPLE_RATE, &sample_rate);
+		ms_filter_call_method(stream->recorder_mixer, MS_FILTER_SET_NCHANNELS, &nchannels);
+		ms_filter_call_method(stream->recorder_mixer, MS_CHANNEL_ADAPTER_SET_OUTPUT_NCHANNELS, &recording_channels);
+		nchannels = recording_channels;
+	} else {
+		/* Preserve the normal mixer. An explicit separation request will fail
+		 * at recording start if the required graph cannot be provided. */
+		stream->recorder_mixer = ms_factory_create_filter(stream->ms.factory, MS_AUDIO_MIXER_ID);
+		ms_filter_call_method(stream->recorder_mixer, MS_AUDIO_MIXER_ENABLE_CONFERENCE_MODE, &val);
+		ms_filter_call_method(stream->recorder_mixer, MS_FILTER_SET_SAMPLE_RATE, &sample_rate);
+		ms_filter_call_method(stream->recorder_mixer, MS_FILTER_SET_NCHANNELS, &nchannels);
+	}
 	ms_filter_call_method(stream->recv_tee, MS_TEE_MUTE, &pin);
 	mctl.pin = pin;
 	mctl.param.enabled = FALSE;
@@ -1898,7 +1932,12 @@ int audio_stream_start_from_io(AudioStream *stream,
 	if (stream->recorder) {
 		ms_filter_link(stream->outbound_mixer, 1, stream->recorder_mixer, 0);
 		ms_filter_link(stream->recv_tee, 1, stream->recorder_mixer, 1);
-		ms_filter_link(stream->recorder_mixer, 0, stream->recorder, 0);
+		if (stream->recorder_tee) {
+			ms_filter_link(stream->recorder_mixer, 0, stream->recorder_tee, 0);
+			ms_filter_link(stream->recorder_tee, 0, stream->recorder, 0);
+		} else {
+			ms_filter_link(stream->recorder_mixer, 0, stream->recorder, 0);
+		}
 	}
 
 	/*to make sure all preprocess are done before befre processing audio*/
@@ -2079,6 +2118,15 @@ void audio_stream_record(AudioStream *st, const char *name) {
 	}
 }
 
+int audio_stream_enable_separate_recording_channels(AudioStream *stream, bool_t enabled) {
+	if (audio_stream_started(stream)) {
+		ms_error("Cannot change recording channel separation after the audio stream has started.");
+		return -1;
+	}
+	stream->separate_recording_channels = enabled;
+	return 0;
+}
+
 int audio_stream_set_mixed_record_file(AudioStream *st, const char *filename) {
 	if (!(st->features & AUDIO_STREAM_FEATURE_MIXED_RECORDING)) {
 		if (audio_stream_started(st)) {
@@ -2143,6 +2191,13 @@ int audio_stream_mixed_record_start(AudioStream *st) {
 		MSFilter *recorder = get_recorder(st);
 
 		if (recorder == NULL) return -1;
+		if (st->separate_recording_channels &&
+		    (!st->recorder_tee ||
+		     (recorder == st->av_recorder.recorder &&
+		      (ms_filter_get_id(recorder) != MS_MKV_RECORDER_ID || !st->av_recorder_separate_channels)))) {
+			ms_error("Cannot record separate channels with the current audio stream or recording format.");
+			return -1;
+		}
 		audio_stream_workaround_mkv_crash(st);
 		ms_filter_call_method(recorder, MS_RECORDER_GET_STATE, &state);
 		if (state == MSRecorderClosed) {
@@ -2540,7 +2595,12 @@ void audio_stream_stop(AudioStream *stream) {
 			if (stream->recorder) {
 				ms_filter_unlink(stream->outbound_mixer, 1, stream->recorder_mixer, 0);
 				ms_filter_unlink(stream->recv_tee, 1, stream->recorder_mixer, 1);
-				ms_filter_unlink(stream->recorder_mixer, 0, stream->recorder, 0);
+				if (stream->recorder_tee) {
+					ms_filter_unlink(stream->recorder_mixer, 0, stream->recorder_tee, 0);
+					ms_filter_unlink(stream->recorder_tee, 0, stream->recorder, 0);
+				} else {
+					ms_filter_unlink(stream->recorder_mixer, 0, stream->recorder, 0);
+				}
 			}
 			/*dismantle the remote play part*/
 			close_av_player(stream);
