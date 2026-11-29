@@ -2075,6 +2075,8 @@ static int recorder_start(MSFilter *f, BCTBX_UNUSED(void *arg)) {
 	}
 	obj->state = MSRecorderRunning;
 	obj->needKeyFrame = TRUE;
+	/* A new recording segment must not inherit the previous FIR throttle. */
+	obj->lastFirTime = (uint64_t)-1;
 	recorder_request_fir(f, obj);
 	ms_message("MKVRecorder: recording successfully started");
 	ms_filter_unlock(f);
