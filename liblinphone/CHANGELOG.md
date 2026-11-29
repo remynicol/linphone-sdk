@@ -10,6 +10,9 @@ This changelog file was started on October 2019. Previous changes were more or l
 
 ## [Latest]
 
+### Added
+- Opt-in `[sound]/recording_separate_channels` configuration (default `0`), read before starting a call audio stream. Set to `1` for local-left/remote-right recording with mono input branches and WAV or stereo Opus in Matroska/SMFF. Select the multimedia container before stream start; incompatible existing files are rejected. This does not add conference recording support.
+
 ### Changed
 - `linphone_chat_message_get_event_log()` now returns a non-const `LinphoneEventLog *` with an incremented reference count (`@tobefreed`). C callers must call `linphone_event_log_unref()` on the returned pointer when non-NULL.
 
