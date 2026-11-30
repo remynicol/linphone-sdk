@@ -319,7 +319,79 @@ static void append_with_empty_track(void) {
 	_write_append_and_read(true);
 }
 
-static test_t tests[] = {TEST_NO_TAG("Write and read", write_and_read),
+/* A valid zlib stored block whose Adler-32 trailer crosses the reader's
+ * 256-byte input boundary. Construct it explicitly so the test is independent
+ * of the compressor version and does not rely on timing or random payloads. */
+static void compressed_metadata_boundary(void) {
+	constexpr unsigned records = 61;
+	auto append32 = [](vector<uint8_t> &bytes, uint32_t value) {
+		for (int shift = 24; shift >= 0; shift -= 8)
+			bytes.push_back(static_cast<uint8_t>(value >> shift));
+	};
+	for (int variant = 0; variant < 3; ++variant) {
+		string name = testerRandomFileName("metadata-boundary-", ".smff");
+		vector<uint8_t> metadata(16, 0);
+		memcpy(metadata.data(), "opus", 4);
+		metadata.push_back(static_cast<uint8_t>(TrackInterface::MediaType::Audio));
+		metadata.push_back(2); // channels
+		metadata.push_back(0); // track ID
+		metadata.push_back(0); // reserved
+		append32(metadata, 48000);
+		append32(metadata, records);
+		for (unsigned i = 0; i < records; ++i) {
+			append32(metadata, i * 960); // timestamp
+			append32(metadata, i); // data offset
+			append32(metadata, 1); // data length
+		}
+		if (variant == 1) metadata.push_back(0); // partial next track descriptor
+		vector<uint8_t> file{'S', 'M', 'F', 'F'};
+		append32(file, 0); // version
+		append32(file, 16 + records); // metadata offset
+		append32(file, 16); // data offset
+		for (unsigned i = 0; i < records; ++i) file.push_back(static_cast<uint8_t>(i));
+
+		const uint16_t len = static_cast<uint16_t>(metadata.size());
+		const uint16_t nlen = static_cast<uint16_t>(~len);
+		// Zlib header and final, uncompressed DEFLATE block.
+		file.insert(file.end(), {0x78, 0x01, 0x01, static_cast<uint8_t>(len),
+		                         static_cast<uint8_t>(len >> 8), static_cast<uint8_t>(nlen),
+		                         static_cast<uint8_t>(nlen >> 8)});
+		file.insert(file.end(), metadata.begin(), metadata.end());
+		uint32_t a = 1, b = 0;
+		for (uint8_t byte : metadata) {
+			a = (a + byte) % 65521;
+			b = (b + a) % 65521;
+		}
+		append32(file, (b << 16) | a);
+		if (variant == 2) file.pop_back(); // truncated checksum
+
+		auto *fp = bctbx_file_open(bctbx_vfs_get_default(), name.c_str(), "w");
+		if (!BC_ASSERT_PTR_NOT_NULL(fp)) continue;
+		bool written = bctbx_file_write2(fp, file.data(), file.size()) == static_cast<ssize_t>(file.size());
+		bctbx_file_close(fp);
+		if (BC_ASSERT_TRUE(written)) {
+			SMFF::FileReader reader;
+			int result = reader.open(name);
+			if (variant == 0) {
+				if (BC_ASSERT_TRUE(result == 0)) {
+					auto tracks = reader.getTrackReaders();
+					if (BC_ASSERT_TRUE(tracks.size() == 1)) {
+						auto &track = dynamic_cast<SMFF::TrackReader &>(tracks.front().get());
+						BC_ASSERT_EQUAL(track.getNumRecords(), (size_t)records, size_t, "%zu");
+						BC_ASSERT_EQUAL(track.getChannels(), 2, int, "%i");
+					}
+				}
+			} else {
+				BC_ASSERT_TRUE(result != 0);
+			}
+			reader.close();
+		}
+		remove(name.c_str());
+	}
+}
+
+static test_t tests[] = {TEST_NO_TAG("Compressed metadata boundary", compressed_metadata_boundary),
+                         TEST_NO_TAG("Write and read", write_and_read),
                          TEST_NO_TAG("With 2 synchronized tracks.", two_synchronized_tracks),
                          TEST_NO_TAG("Write, append, and read", write_append_and_read),
                          TEST_NO_TAG("Append with empty track", append_with_empty_track)};
