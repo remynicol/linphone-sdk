@@ -27,6 +27,7 @@
 #include "asyncrw.h"
 #include "mediastreamer2/msfilerec.h"
 #include "waveheader.h"
+#include "private.h"
 #include <bctoolbox/vfs.h>
 
 #include "fd_portab.h" // keep this include at the last of the inclusion sequence!
