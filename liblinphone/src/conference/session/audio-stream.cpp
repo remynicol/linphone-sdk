@@ -869,19 +869,19 @@ void MS2AudioStream::postConfigureAudioStream(bool muted) {
 	if (linphone_core_dtmf_received_has_listener(getCCore())) {
 		audio_stream_play_received_dtmfs(mStream, false);
 	}
-	if (mRecordActive && !startRecording() && audio_stream_separate_recording_channels_enabled(mStream)) {
+	if (mRecordingRequested && !startRecording()) {
 		recordingRestartFailed();
 	}
 }
 
 void MS2AudioStream::recordingRestartFailed() {
-	if (mRecordActive) getMediaSessionPrivate().recordingStopNotificationPending = true;
-	mRecordActive = false;
+	if (mRecordingRequested) getMediaSessionPrivate().recordingStopNotificationPending = true;
+	mRecordingRequested = false;
 	getMediaSessionPrivate().getParams()->setRecordingState(SalMediaRecordOff);
 	if (auto *params = getMediaSessionPrivate().getCurrentParams()) {
 		params->setRecordingState(SalMediaRecordOff);
 	}
-	lError() << "Separate-channel recording could not be restarted; recording has stopped.";
+	lError() << "Recording could not be restarted; recording has stopped.";
 }
 
 void MS2AudioStream::setupRingbackPlayer() {
@@ -962,10 +962,14 @@ void MS2AudioStream::setRecordPath(const std::string &path) {
 		lError() << "Could not set the recording destination.";
 		return;
 	}
-	if (separate && changed && mRecordActive && media_stream_get_state(&mStream->ms) == MSStreamStarted) {
+	if (separate && changed && mRecordingRequested && media_stream_get_state(&mStream->ms) == MSStreamStarted) {
 		// Changing the destination closes the recorder. Starting the new file is explicit.
 		recordingRestartFailed();
 	}
+}
+
+bool MS2AudioStream::isRecording() {
+	return mStream && audio_stream_mixed_record_is_running(mStream);
 }
 
 bool MS2AudioStream::startRecording() {
@@ -988,8 +992,8 @@ bool MS2AudioStream::startRecording() {
 		return false;
 	}
 	if (media_stream_get_state(&mStream->ms) == MSStreamStarted) {
-		if (audio_stream_mixed_record_start(mStream) != -1) {
-			mRecordActive = true;
+		if (audio_stream_mixed_record_start(mStream) == 0) {
+			mRecordingRequested = true;
 			getMediaSessionPrivate().recordingStopNotificationPending = false;
 			return true;
 		}
@@ -999,8 +1003,8 @@ bool MS2AudioStream::startRecording() {
 }
 
 void MS2AudioStream::stopRecording() {
-	if (mRecordActive && mStream) audio_stream_mixed_record_stop(mStream);
-	mRecordActive = false;
+	if (mRecordingRequested && mStream) audio_stream_mixed_record_stop(mStream);
+	mRecordingRequested = false;
 }
 
 float MS2AudioStream::getPlayVolume() {

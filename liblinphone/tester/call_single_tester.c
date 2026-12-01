@@ -7784,6 +7784,13 @@ static void call_recording_with_record_aware_base(bool_t record_aware, bool_t bo
 	BC_ASSERT_TRUE(wait_for(marie->lc, pauline->lc, &marie->stat.number_of_LinphoneCallStreamsRunning, 1));
 	BC_ASSERT_TRUE(wait_for(marie->lc, pauline->lc, &pauline->stat.number_of_LinphoneCallStreamsRunning, 1));
 
+	if (!both_recording) {
+		linphone_call_start_recording(pauline_call);
+		BC_ASSERT_FALSE(linphone_call_is_recording(pauline_call));
+	}
+
+	linphone_call_start_recording(marie_call);
+	BC_ASSERT_TRUE(linphone_call_is_recording(marie_call));
 	linphone_call_start_recording(marie_call);
 	BC_ASSERT_TRUE(linphone_call_is_recording(marie_call));
 
@@ -7794,6 +7801,7 @@ static void call_recording_with_record_aware_base(bool_t record_aware, bool_t bo
 		BC_ASSERT_TRUE(wait_for(marie->lc, pauline->lc, &pauline->stat.number_of_LinphoneCallStreamsRunning, 2));
 
 		BC_ASSERT_TRUE(linphone_call_params_is_recording(linphone_call_get_remote_params(pauline_call)));
+		BC_ASSERT_FALSE(linphone_call_is_recording(pauline_call));
 		BC_ASSERT_EQUAL(pauline->stat.number_of_LinphoneRemoteRecordingEnabled, 1, int, "%d");
 	}
 

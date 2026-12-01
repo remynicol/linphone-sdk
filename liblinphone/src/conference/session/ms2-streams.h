@@ -220,8 +220,9 @@ public:
 	virtual void setRecordPath(const std::string &path) override;
 	virtual bool startRecording() override;
 	virtual void stopRecording() override;
-	virtual bool isRecording() override {
-		return mRecordActive;
+	virtual bool isRecording() override;
+	bool hasRecordingRequest() const {
+		return mRecordingRequested;
 	}
 	virtual float getPlayVolume() override;
 	virtual float getRecordVolume() override;
@@ -307,7 +308,7 @@ private:
 	bool mIsOfferer = false;
 	bool mMicMuted = false;
 	bool mSpeakerMuted = false;
-	bool mRecordActive = false;
+	bool mRecordingRequested = false;
 	bool mStartZrtpLater = false;
 	bool mRestartStreamRequired = false;                // Set to true if the stream need to stop on render().
 	static constexpr const int ecStateMaxLen = 1048576; /* 1Mo */
