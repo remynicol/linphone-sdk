@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
-      SDK_SHA: a5c5f369e77f47fa7b8183c02c0b6e23eaf0c37d
+      SDK_SHA: 0f4d79502ef7fc333fc7936091e375245fcf4fd8
       CCACHE_DIR: /home/runner/.cache/linphone-recording-ccache
       CCACHE_MAXSIZE: 2G
       CMAKE_C_COMPILER_LAUNCHER: ccache
@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: a5c5f369e77f47fa7b8183c02c0b6e23eaf0c37d
+          ref: 0f4d79502ef7fc333fc7936091e375245fcf4fd8
           fetch-depth: 0
           persist-credentials: false
       - name: Fetch SDK dependencies
@@ -91,8 +91,10 @@ jobs:
           test -n "$tester"
           export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/build-recording/lib:$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib:$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib64:${LD_LIBRARY_PATH:-}"
           mkdir -p "$RUNNER_TEMP/recording-results"
-          "$tester" --resource-dir "$GITHUB_WORKSPACE/liblinphone/tester" --writable-dir "$RUNNER_TEMP/recording-results" \
-            --suite 'Single Call2' --test 'Local recording during a pending SIP update' 2>&1 | tee "$RUNNER_TEMP/recording-call-tests.log"
+          for test in 'Local recording during a pending SIP update' 'Local recording without SIP notification'; do
+            "$tester" --resource-dir "$GITHUB_WORKSPACE/liblinphone/tester" --writable-dir "$RUNNER_TEMP/recording-results" \
+              --suite 'Single Call2' --test "$test" 2>&1 | tee -a "$RUNNER_TEMP/recording-call-tests.log"
+          done
       - name: Cache statistics
         if: always()
         run: ccache --show-stats || true
