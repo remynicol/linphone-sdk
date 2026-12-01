@@ -7874,7 +7874,7 @@ static void call_recording_without_record_aware(void) {
 	call_recording_with_record_aware_base(FALSE, FALSE);
 }
 
-static void local_recording_during_pending_sip_update(void) {
+static void local_recording_during_pending_sip_update_base(bool_t record_aware) {
 	LinphoneCoreManager *caller = linphone_core_manager_create("empty_rc");
 	LinphoneCoreManager *callee = linphone_core_manager_create("empty_rc");
 	LinphoneTransports *transport = linphone_factory_create_transports(linphone_factory_get());
@@ -7889,8 +7889,8 @@ static void local_recording_during_pending_sip_update(void) {
 	linphone_transports_unref(transport);
 	linphone_core_enable_ipv6(caller->lc, FALSE);
 	linphone_core_enable_ipv6(callee->lc, FALSE);
-	linphone_core_set_record_aware_enabled(caller->lc, TRUE);
-	linphone_core_set_record_aware_enabled(callee->lc, TRUE);
+	linphone_core_set_record_aware_enabled(caller->lc, record_aware);
+	linphone_core_set_record_aware_enabled(callee->lc, record_aware);
 	linphone_core_set_use_files(caller->lc, TRUE);
 	linphone_core_set_use_files(callee->lc, TRUE);
 	linphone_core_set_play_file(caller->lc, source);
@@ -7901,6 +7901,7 @@ static void local_recording_during_pending_sip_update(void) {
 	linphone_transports_unref(transport);
 
 	LinphoneCallParams *params = linphone_core_create_call_params(caller->lc, NULL);
+	linphone_call_params_enable_video(params, FALSE);
 	linphone_call_params_set_record_file(params, recording);
 	LinphoneCall *call = linphone_core_invite_address_with_params(caller->lc, destination, params);
 	linphone_call_params_unref(params);
@@ -7909,11 +7910,16 @@ static void local_recording_during_pending_sip_update(void) {
 		goto cleanup;
 	LinphoneCall *incoming = linphone_core_get_current_call(callee->lc);
 	if (!BC_ASSERT_PTR_NOT_NULL(incoming)) goto cleanup;
-	linphone_call_accept(incoming);
+	params = linphone_core_create_call_params(callee->lc, incoming);
+	linphone_call_params_enable_video(params, FALSE);
+	linphone_call_accept_with_params(incoming, params);
+	linphone_call_params_unref(params);
 	if (!BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &caller->stat.number_of_LinphoneCallStreamsRunning, 1)))
 		goto cleanup;
 	const char *supported = linphone_call_params_get_custom_header(linphone_call_get_remote_params(call), "Supported");
-	BC_ASSERT_TRUE(supported && strstr(supported, "record-aware"));
+	BC_ASSERT_TRUE((supported && strstr(supported, "record-aware")) == (record_aware == TRUE));
+	linphone_call_start_recording(incoming);
+	BC_ASSERT_FALSE(linphone_call_is_recording(incoming));
 
 	params = linphone_core_create_call_params(caller->lc, call);
 	BC_ASSERT_EQUAL(linphone_call_update(call, params), 0, int, "%d");
@@ -7921,7 +7927,7 @@ static void local_recording_during_pending_sip_update(void) {
 	BC_ASSERT_EQUAL(linphone_call_get_state(call), LinphoneCallUpdating, int, "%d");
 	linphone_call_start_recording(call);
 	BC_ASSERT_TRUE(linphone_call_is_recording(call));
-	BC_ASSERT_FALSE(linphone_call_params_is_recording(linphone_call_get_params(call)));
+	BC_ASSERT_TRUE(linphone_call_params_is_recording(linphone_call_get_params(call)) == !record_aware);
 	linphone_call_start_recording(call);
 	BC_ASSERT_TRUE(linphone_call_is_recording(call));
 
@@ -7946,6 +7952,14 @@ cleanup:
 	remove(recording);
 	bctbx_free(recording);
 	bctbx_free(source);
+}
+
+static void local_recording_during_pending_sip_update(void) {
+	local_recording_during_pending_sip_update_base(TRUE);
+}
+
+static void local_recording_without_sip_notification(void) {
+	local_recording_during_pending_sip_update_base(FALSE);
 }
 
 static void call_without_automatic_180_ringing(void) {
@@ -9416,6 +9430,7 @@ static test_t call2_tests[] = {
     TEST_NO_TAG("Call recording with record-aware", call_recording_with_record_aware),
     TEST_NO_TAG("Call recording with record-aware both recording", call_recording_with_record_aware_both_recording),
     TEST_NO_TAG("Local recording during a pending SIP update", local_recording_during_pending_sip_update),
+    TEST_NO_TAG("Local recording without SIP notification", local_recording_without_sip_notification),
     TEST_NO_TAG("Call without automatic 180 ringing", call_without_automatic_180_ringing),
     TEST_NO_TAG("Call without automatic 180 ringing but early media",
                 call_without_automatic_180_ringing_but_early_media),
