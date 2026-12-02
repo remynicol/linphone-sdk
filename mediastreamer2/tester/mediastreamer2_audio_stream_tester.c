@@ -1697,7 +1697,7 @@ static void voice_activity_detection(void) {
 }
 
 /* Generate deterministic, different mono sources without requiring a sound card. */
-static bool_t write_recording_test_tone(const char *path, int frequency) {
+static bool_t write_recording_test_tones(const char *path, int firstFrequency, int secondFrequency) {
 	const int sample_rate = 8000, frames = 8000 * 16;
 	unsigned char header[44] = {
 	    'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ',
@@ -1713,6 +1713,7 @@ static bool_t write_recording_test_tone(const char *path, int frequency) {
 	}
 	ok = fwrite(header, 1, sizeof(header), file) == sizeof(header);
 	for (int i = 0; i < frames && ok; ++i) {
+		int frequency = i < 2 * sample_rate ? firstFrequency : secondFrequency;
 		int16_t sample = (int16_t)(8000 * sin(6.283185307179586 * frequency * i / sample_rate));
 		unsigned char pcm[2] = {(unsigned char)sample, (unsigned char)((uint16_t)sample >> 8)};
 		ok = fwrite(pcm, 1, sizeof(pcm), file) == sizeof(pcm);
@@ -1720,6 +1721,10 @@ static bool_t write_recording_test_tone(const char *path, int frequency) {
 	ok = fclose(file) == 0 && ok;
 	BC_ASSERT_TRUE(ok);
 	return ok;
+}
+
+static bool_t write_recording_test_tone(const char *path, int frequency) {
+	return write_recording_test_tones(path, frequency, frequency);
 }
 
 typedef struct RecordingSpectrum {
@@ -1752,7 +1757,8 @@ static void measure_recording_block(RecordingSpectrum *spectrum, mblk_t *block, 
 	spectrum->frames += frames;
 }
 
-static void check_recording_channels(const char *path, MSFilterId player_id, bool_t separate, bool_t with_video) {
+static void check_recording_channels(const char *path, MSFilterId player_id, bool_t separate, bool_t with_video,
+                                     bool_t verify_tone_sequence) {
 	MSFilter *player = ms_factory_create_filter(_factory, player_id);
 	MSFilter *decoder = NULL;
 	MSFilter *video_decoder = NULL, *video_sink = NULL;
@@ -1761,6 +1767,8 @@ static void check_recording_channels(const char *path, MSFilterId player_id, boo
 	MSTicker ticker = {0};
 	MSPinFormat audio_format = {0};
 	RecordingSpectrum spectrum = {{{0}}, 0};
+	RecordingSpectrum early = {{{0}}, 0};
+	RecordingSpectrum late = {{{0}}, 0};
 	int channels = separate ? 2 : 1, rate = 8000;
 	int duration = 0;
 	bool_t compressed = player_id != MS_FILE_PLAYER_ID;
@@ -1825,6 +1833,12 @@ static void check_recording_channels(const char *path, MSFilterId player_id, boo
 			}
 		}
 		while ((block = ms_queue_get(sink->inputs[0])) != NULL) {
+			if (verify_tone_sequence) {
+				if (spectrum.frames > (size_t)rate / 3 && spectrum.frames < (size_t)rate)
+					measure_recording_block(&early, block, rate, channels);
+				if (spectrum.frames > (size_t)rate * 5 / 2)
+					measure_recording_block(&late, block, rate, channels);
+			}
 			measure_recording_block(&spectrum, block, rate, channels);
 			freemsg(block);
 		}
@@ -1843,6 +1857,12 @@ static void check_recording_channels(const char *path, MSFilterId player_id, boo
 		BC_ASSERT_GREATER_STRICT(spectrum.power[1][1], 10.0 * spectrum.power[1][0], double, "%f");
 	} else {
 		BC_ASSERT_GREATER_STRICT(spectrum.power[0][1], 1e9, double, "%f");
+	}
+	if (verify_tone_sequence) {
+		BC_ASSERT_GREATER_STRICT(early.frames, (size_t)rate / 3, size_t, "%zu");
+		BC_ASSERT_GREATER_STRICT(late.frames, (size_t)rate / 3, size_t, "%zu");
+		BC_ASSERT_GREATER_STRICT(early.power[0][0], 10.0 * early.power[0][1], double, "%f");
+		BC_ASSERT_GREATER_STRICT(late.power[0][1], 10.0 * late.power[0][0], double, "%f");
 	}
 
 cleanup:
@@ -1983,6 +2003,7 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 	char *record_file = bc_tester_file(record_name);
 	int dummy = 0;
 	bool_t recorded = FALSE;
+	const bool_t verify_tone_sequence = add_video_during_recording && !separate;
 	MSFilter *player_probe = ms_factory_create_filter(_factory, player_id);
 	if (!player_probe || (player_id != MS_FILE_PLAYER_ID && !ms_factory_codec_supported(_factory, "opus"))) {
 		BC_PASS("Recording format or Opus unavailable in this build");
@@ -1999,7 +2020,9 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 		goto cleanup;
 #endif
 	}
-	if (!write_recording_test_tone(local_file, 400) || !write_recording_test_tone(remote_file, 900)) goto cleanup;
+	if (!write_recording_test_tones(local_file, 400, verify_tone_sequence ? 900 : 400) ||
+	    !write_recording_test_tone(remote_file, verify_tone_sequence ? 0 : 900))
+		goto cleanup;
 	local = audio_stream_new2(_factory, "127.0.0.1", MARIELLE_RTP_PORT, MARIELLE_RTCP_PORT);
 	remote = audio_stream_new2(_factory, "127.0.0.1", MARGAUX_RTP_PORT, MARGAUX_RTCP_PORT);
 	profile = rtp_profile_new("recording channel test");
@@ -2046,6 +2069,9 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 	wait_for_until(&local->ms, &remote->ms, &dummy, 1, 300);
 	for (int i = 0; i < 2; ++i) {
 		if (!BC_ASSERT_TRUE(audio_stream_mixed_record_start(local) == 0)) goto cleanup;
+		if (verify_tone_sequence) wait_for_until(&local->ms, &remote->ms, &dummy, 1, 1200);
+		BC_ASSERT_EQUAL(audio_stream_mixed_record_start(local), 0, int, "%d");
+		BC_ASSERT_TRUE(audio_stream_mixed_record_is_running(local));
 #ifdef VIDEO_ENABLED
 		/* The recorder waits for an intra frame after each start. The test
 		 * does not negotiate RTCP feedback, so request one directly from the
@@ -2066,6 +2092,14 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 #endif
 		wait_for_until(&local->ms, &remote->ms, &dummy, 1, with_video ? 2300 : 1300);
 #ifdef VIDEO_ENABLED
+		if (verify_tone_sequence) {
+			BC_ASSERT_EQUAL(audio_stream_link_video_with_status(local, local_video), 0, int, "%d");
+			video_linked = TRUE;
+			BC_ASSERT_TRUE(audio_stream_mixed_record_is_running(local));
+			wait_for_until(&local->ms, &remote->ms, &dummy, 1, 1200);
+			BC_ASSERT_EQUAL(audio_stream_mixed_record_stop(local), 0, int, "%d");
+			break;
+		}
 		if (add_video_during_recording) {
 			MSRecorderState state = MSRecorderRunning;
 			uint64_t before = 0, after = 0;
@@ -2105,7 +2139,7 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 	if (!with_video && separate && player_id != MS_FILE_PLAYER_ID) {
 		check_late_recording_format(local, remote, player_id == MS_SMFF_PLAYER_ID);
 	}
-	if (!separate && player_id != MS_FILE_PLAYER_ID) {
+	if (!separate && player_id != MS_FILE_PLAYER_ID && !verify_tone_sequence) {
 		uint64_t before = 0, after = 0;
 		audio_stream_stop(local);
 		local = NULL;
@@ -2132,7 +2166,8 @@ cleanup:
 	if (remote) audio_stream_stop(remote);
 	if (profile) rtp_profile_destroy(profile);
 	if (recorded) check_recording_channels(record_file, player_id, separate,
-	                                       with_video && !add_video_during_recording && !no_video_packets);
+	                                       with_video && !add_video_during_recording && !no_video_packets,
+	                                       verify_tone_sequence);
 	if (player_probe) ms_filter_destroy(player_probe);
 	unlink(local_file);
 	unlink(remote_file);
@@ -2180,6 +2215,10 @@ static void separate_recording_video_mkv_rtcp(void) {
 
 static void separate_recording_mkv_missing_key_frame(void) {
 	mixed_recording_channels(".mkv", MS_MKV_PLAYER_ID, TRUE, TRUE, FALSE, FALSE, TRUE);
+}
+
+static void mixed_recording_duplicate_start_and_add_video(void) {
+	mixed_recording_channels(".mkv", MS_MKV_PLAYER_ID, FALSE, TRUE, TRUE, FALSE, FALSE);
 }
 
 static void separate_recording_mkv_add_video(void) {
@@ -2308,6 +2347,7 @@ static test_t tests[] = {
     TEST_NO_TAG("Separate MKV video recording with RTCP feedback", separate_recording_video_mkv_rtcp),
     TEST_NO_TAG("Preserve MKV audio when no video key frame arrives", separate_recording_mkv_missing_key_frame),
     TEST_NO_TAG("Reject adding video to active separate MKV audio recording", separate_recording_mkv_add_video),
+    TEST_NO_TAG("Preserve mono MKV audio after duplicate start and video link", mixed_recording_duplicate_start_and_add_video),
     TEST_NO_TAG("Separate audio channels with SMFF video", separate_recording_video_smff),
 #endif
     TEST_NO_TAG("Mixed recording defaults to mono", mixed_recording_default_mono),

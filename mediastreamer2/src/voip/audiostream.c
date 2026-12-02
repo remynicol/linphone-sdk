@@ -2154,10 +2154,9 @@ int audio_stream_set_mixed_record_file(AudioStream *st, const char *filename) {
 			st->features |= AUDIO_STREAM_FEATURE_MIXED_RECORDING;
 		}
 	}
-	/* Reapplying the same destination must not interrupt a separate recording. */
-	if (st->separate_recording_channels &&
-	    ((st->recorder_file == NULL && filename == NULL) ||
-	     (st->recorder_file && filename && strcmp(st->recorder_file, filename) == 0))) return 0;
+	/* Reapplying the same destination must not interrupt the recorder. */
+	if ((st->recorder_file == NULL && filename == NULL) ||
+	    (st->recorder_file && filename && strcmp(st->recorder_file, filename) == 0)) return 0;
 	/* Copy before releasing the previous path: callers may pass the current path. */
 	char *new_file = filename ? ms_strdup(filename) : NULL;
 	if (st->recorder_file) {
@@ -2181,35 +2180,35 @@ static MSFilter *get_recorder(AudioStream *stream) {
 	}
 	return stream->recorder;
 }
-/*
- * When we open an already existing mkv file in append mode,
- * if the file has no video track but is going to have one, it crashes.
- * Workaround by deleting the audio-only file.
- */
-static void audio_stream_workaround_mkv_crash(AudioStream *st) {
-	if (st->videostream && st->av_recorder.recorder->desc->id == MS_MKV_RECORDER_ID &&
-	    bctbx_file_exist(st->recorder_file) == 0) {
-		MSFilter *f = ms_factory_create_filter(st->ms.factory, MS_MKV_PLAYER_ID);
-		MSPinFormat pinfmt = {0}; /* video pin is zero */
-		if (!f) return;
-		ms_filter_call_method(f, MS_PLAYER_OPEN, st->recorder_file);
-		ms_filter_call_method(f, MS_FILTER_GET_OUTPUT_FMT, &pinfmt);
-		ms_filter_call_method_noarg(f, MS_PLAYER_CLOSE);
-		ms_filter_destroy(f);
-		if (!pinfmt.fmt) {
-			/* we have no video track */
-			ms_warning("File [%s] is going to be open in append mode to record video, "
-			           "but had no video track before. This is not supported, file has to be deleted first, all audio "
-			           "is lost.",
-			           st->recorder_file);
-			unlink(st->recorder_file);
-		}
-	}
-}
-
 static bool_t recording_video_formats_match(const MSFmtDescriptor *existing, const MSFmtDescriptor *incoming) {
 	return existing && incoming && existing->type == MSVideo && incoming->type == MSVideo &&
 	       existing->rate == incoming->rate && strcasecmp(existing->encoding, incoming->encoding) == 0;
+}
+
+/* The MKV recorder can append audio, but it cannot add a missing video track.
+ * Continue recording audio when video is enabled partway through the call. */
+static int mixed_recording_prepare_mkv_append(AudioStream *stream, MSFilter *recorder) {
+	if (ms_filter_get_id(recorder) != MS_MKV_RECORDER_ID || bctbx_file_exist(stream->recorder_file) != 0) return 0;
+
+	MSPinFormat incoming = {0};
+	if (ms_filter_call_method(recorder, MS_FILTER_GET_INPUT_FMT, &incoming) != 0) return -1;
+	if (!incoming.fmt) return 0;
+
+	MSFilter *player = ms_factory_create_filter(stream->ms.factory, MS_MKV_PLAYER_ID);
+	MSPinFormat existing = {0};
+	if (!player) return -1;
+	int result = ms_filter_call_method(player, MS_PLAYER_OPEN, stream->recorder_file);
+	if (result == 0) {
+		result = ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &existing);
+		if (result == 0 && !recording_video_formats_match(existing.fmt, incoming.fmt)) {
+			ms_warning("Continuing MKV recording without appending an incompatible video track.");
+			incoming.fmt = NULL;
+			result = ms_filter_call_method(recorder, MS_FILTER_SET_INPUT_FMT, &incoming);
+		}
+		ms_filter_call_method_noarg(player, MS_PLAYER_CLOSE);
+	}
+	ms_filter_destroy(player);
+	return result;
 }
 
 static uint32_t recording_wav_le32(const uint8_t *p) {
@@ -2270,7 +2269,7 @@ static bool_t separate_recording_can_append(AudioStream *stream, MSFilter *recor
 			             audio_format.fmt->rate == 48000 && strcasecmp(audio_format.fmt->encoding, "opus") == 0;
 			/* Validate the actual recorder input, not just the presence of a video track.
 			 * An unconfigured video input must not be appended to an existing MKV
-			 * when a video stream is linked. The legacy workaround deletes audio-only files. */
+			 * when a video stream is linked. */
 			if (compatible) {
 				MSPinFormat incoming = {0};
 				bool_t mkv = ms_filter_get_id(recorder) == MS_MKV_RECORDER_ID;
@@ -2308,7 +2307,8 @@ int audio_stream_mixed_record_start(AudioStream *st) {
 		MSFilter *recorder = get_recorder(st);
 		bool_t guard_armed = FALSE;
 
-		if (recorder == NULL) return -1;
+		if (recorder == NULL || ms_filter_call_method(recorder, MS_RECORDER_GET_STATE, &state) != 0) return -1;
+		if (state == MSRecorderRunning) return 0;
 		if (st->separate_recording_channels && !st->recorder_tee) {
 			ms_error("Cannot record separate channels with the current audio stream.");
 			return -1;
@@ -2329,11 +2329,7 @@ int audio_stream_mixed_record_start(AudioStream *st) {
 				ms_error("Separate PCM recording requires a WAV file.");
 				return -1;
 			}
-		} else {
-			audio_stream_workaround_mkv_crash(st);
 		}
-		ms_filter_call_method(recorder, MS_RECORDER_GET_STATE, &state);
-		if (st->separate_recording_channels && state == MSRecorderRunning) return 0;
 		if (st->separate_recording_channels && recorder == st->av_recorder.recorder && st->av_recorder.video_input) {
 			MSItcFormatLock lock = {TRUE, NULL};
 			MSPinFormat pinfmt = {0};
@@ -2349,9 +2345,11 @@ int audio_stream_mixed_record_start(AudioStream *st) {
 				ms_error("Cannot append separate recording channels to an incompatible existing file.");
 				goto start_failed;
 			}
-			if (ms_filter_call_method(recorder, MS_RECORDER_OPEN, st->recorder_file) == -1) goto start_failed;
+			if (!st->separate_recording_channels && mixed_recording_prepare_mkv_append(st, recorder) != 0)
+				goto start_failed;
+			if (ms_filter_call_method(recorder, MS_RECORDER_OPEN, st->recorder_file) != 0) goto start_failed;
 		}
-		if (ms_filter_call_method_noarg(recorder, MS_RECORDER_START) != 0 && st->separate_recording_channels) {
+		if (ms_filter_call_method_noarg(recorder, MS_RECORDER_START) != 0) {
 			ms_filter_call_method_noarg(recorder, MS_RECORDER_CLOSE);
 			goto start_failed;
 		}
