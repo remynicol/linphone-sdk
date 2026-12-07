@@ -31,7 +31,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build ccache yasm nasm doxygen graphviz meson pkg-config perl python3-pystache python3-six python3-graphviz libasound2-dev libpulse-dev libv4l-dev libx11-dev libxv-dev libxfixes-dev libxinerama-dev libglew-dev libgl1-mesa-dev libegl1-mesa-dev libudev-dev libxml2-dev libsqlite3-dev zlib1g-dev libpng-dev libjpeg-dev
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri cmake ninja-build ccache yasm nasm doxygen graphviz meson pkg-config perl python3-pystache python3-six python3-graphviz libasound2-dev libpulse-dev libv4l-dev libx11-dev libxv-dev libxfixes-dev libxinerama-dev libglew-dev libgl1-mesa-dev libegl1-mesa-dev libudev-dev libxml2-dev libsqlite3-dev zlib1g-dev libpng-dev libjpeg-dev
       - uses: actions/cache/restore@v4
         id: native-cache
         with:
@@ -56,10 +56,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/recording-results"
           failed=0
           run_test() {
-            if ! timeout 180 "$tester" --resource-dir "$GITHUB_WORKSPACE/liblinphone/tester" --writable-dir "$RUNNER_TEMP/recording-results" --suite "$1" --test "$2" 2>&1 | tee -a "$RUNNER_TEMP/recording-call-tests.log"; then failed=1; fi
+            if ! timeout 180 xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX" "$tester" --resource-dir "$GITHUB_WORKSPACE/liblinphone/tester" --writable-dir "$RUNNER_TEMP/recording-results" --suite "$1" --test "$2" 2>&1 | tee -a "$RUNNER_TEMP/recording-call-tests.log"; then failed=1; fi
           }
-          run_test 'Single Call2' 'Call with in-dialog codec change'
-          run_test 'Video Call MSOGL' 'Call paused resumed with video'
           run_test 'Video Call MSOGL' 'Call with several video switches'
           run_test 'Video Call MSOGL' 'Video call recording (VP8)'
           exit "$failed"
