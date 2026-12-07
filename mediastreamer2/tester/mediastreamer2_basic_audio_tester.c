@@ -740,6 +740,116 @@ static void two_mono_channel_separation(void) {
 	ms_filter_destroy(sink);
 }
 
+/* Deterministic accelerated clock-offset and missing-input qualification.
+ * This exercises the adapter's sample queues, not a physical audio clock or RTP
+ * jitter buffer. A ten-minute virtual timeline completes without wall-clock sleeps. */
+static void two_mono_clock_offset_case(int affected_channel, int ppm) {
+	MSFilter *left = ms_factory_create_filter(msFactory, MS_FILE_PLAYER_ID);
+	MSFilter *right = ms_factory_create_filter(msFactory, MS_FILE_PLAYER_ID);
+	MSFilter *adapter = ms_factory_create_filter(msFactory, MS_CHANNEL_ADAPTER_ID);
+	MSFilter *sink = ms_factory_create_filter(msFactory, MS_FILE_REC_ID);
+	MSTicker ticker = {0};
+	int sample_rate = 8000, input_channels = 1, output_channels = 2;
+	const int frames = 80, ticks = 60000;
+	const int16_t values[2] = {1234, -2345};
+	int phase = 0;
+	unsigned long zeros = 0, delivered = 0, expected_gap_samples = 0;
+	unsigned bad_blocks = 0, gap_leaks = 0, invalid_samples = 0;
+	ticker.interval = 10;
+	if (!BC_ASSERT_PTR_NOT_NULL(left) || !BC_ASSERT_PTR_NOT_NULL(right) ||
+	    !BC_ASSERT_PTR_NOT_NULL(adapter) || !BC_ASSERT_PTR_NOT_NULL(sink))
+		goto destroy;
+	BC_ASSERT_EQUAL(ms_filter_call_method(adapter, MS_FILTER_SET_SAMPLE_RATE, &sample_rate), 0, int, "%d");
+	BC_ASSERT_EQUAL(ms_filter_call_method(adapter, MS_FILTER_SET_NCHANNELS, &input_channels), 0, int, "%d");
+	BC_ASSERT_EQUAL(ms_filter_call_method(adapter, MS_CHANNEL_ADAPTER_SET_OUTPUT_NCHANNELS, &output_channels), 0, int, "%d");
+	ms_filter_link(left, 0, adapter, 0);
+	ms_filter_link(right, 0, adapter, 1);
+	ms_filter_link(adapter, 0, sink, 0);
+	ms_filter_preprocess(adapter, &ticker);
+	for (int tick = 0; tick < ticks; ++tick) {
+		/* A fractional frame-rate offset, accumulated with integer arithmetic. */
+		int count = frames;
+		phase += frames * ppm;
+		while (phase >= 1000000) { ++count; phase -= 1000000; }
+		while (phase <= -1000000) { --count; phase += 1000000; }
+		/* A 100 ms interruption every ten seconds, followed by recovery. */
+		int cycle = tick % 1000;
+		bool_t gap = cycle >= 500 && cycle < 510;
+		if (gap) {
+			expected_gap_samples += frames;
+			count = 0;
+		}
+		ticker.time += ticker.interval;
+		for (int channel = 0; channel < 2; ++channel) {
+			int n = channel == affected_channel ? count : frames;
+			if (n > 0) put_constant_pcm(adapter->inputs[channel], values[channel], (size_t)n);
+		}
+		ms_filter_process(adapter);
+		mblk_t *block = ms_queue_get(sink->inputs[0]);
+		if (!block) {
+			++bad_blocks;
+			continue;
+		}
+		if (msgdsize(block) != (size_t)frames * 2 * sizeof(int16_t)) {
+			++bad_blocks;
+			freemsg(block);
+			continue;
+		}
+		msgpullup(block, -1);
+		for (int i = 0; i < frames; ++i) {
+			int16_t samples[2];
+			memcpy(samples, block->b_rptr + i * sizeof(samples), sizeof(samples));
+			if (samples[1 - affected_channel] != values[1 - affected_channel]) ++invalid_samples;
+			int16_t value = samples[affected_channel];
+			if (value == 0) ++zeros;
+			else if (value == values[affected_channel]) ++delivered;
+			else ++invalid_samples;
+			/* Allow two buffered ticks at gap entry, then require silence. */
+			if (cycle >= 503 && cycle < 510 && value != 0) ++gap_leaks;
+		}
+		freemsg(block);
+		while ((block = ms_queue_get(sink->inputs[0])) != NULL) {
+			++bad_blocks;
+			freemsg(block);
+		}
+	}
+	BC_ASSERT_EQUAL(bad_blocks, 0u, unsigned, "%u");
+	BC_ASSERT_EQUAL(invalid_samples, 0u, unsigned, "%u");
+	BC_ASSERT_EQUAL(gap_leaks, 0u, unsigned, "%u");
+	BC_ASSERT_EQUAL(zeros + delivered, (unsigned long)ticks * frames, unsigned long, "%lu");
+	/* At least 70 ms silence per outage; at most scheduled gaps + absolute
+	 * simulated drift + two seconds tolerance over the ten-minute timeline. */
+	BC_ASSERT_TRUE(zeros >= expected_gap_samples * 7 / 10);
+	BC_ASSERT_TRUE(zeros <= expected_gap_samples + (unsigned long)ticks * frames * (unsigned long)(ppm < 0 ? -ppm : ppm) / 1000000 + 16000);
+	unsigned tail_blocks = 0;
+	for (int tick = 0; tick < 10; ++tick) {
+		ticker.time += ticker.interval;
+		ms_filter_process(adapter);
+		mblk_t *block;
+		while ((block = ms_queue_get(sink->inputs[0])) != NULL) {
+			++tail_blocks;
+			freemsg(block);
+		}
+	}
+	BC_ASSERT_TRUE(tail_blocks <= 2);
+	ms_message("Virtual clock offset: channel=%d ppm=%d ticks=%d silence=%lu delivered=%lu invalid=%u gap_leaks=%u tail=%u",
+	           affected_channel, ppm, ticks, zeros, delivered, invalid_samples, gap_leaks, tail_blocks);
+	ms_filter_postprocess(adapter);
+	ms_filter_unlink(left, 0, adapter, 0);
+	ms_filter_unlink(right, 0, adapter, 1);
+	ms_filter_unlink(adapter, 0, sink, 0);
+destroy:
+	if (left) ms_filter_destroy(left);
+	if (right) ms_filter_destroy(right);
+	if (adapter) ms_filter_destroy(adapter);
+	if (sink) ms_filter_destroy(sink);
+}
+
+static void two_mono_virtual_clock_offset(void) {
+	two_mono_clock_offset_case(0, -2000);
+	two_mono_clock_offset_case(1, 2000);
+}
+
 static void two_mono_into_one_stereo(void) {
 	_two_mono_into_one_stereo(FALSE);
 }
@@ -800,6 +910,7 @@ test_t basic_audio_tests[] = {TEST_ONE_TAG("silence detection 48000", silence_de
                               TEST_NO_TAG("dtmfgen-enc-rtp-dec-tonedet", dtmfgen_enc_rtp_dec_tonedet),
                               TEST_NO_TAG("dtmfgen-filerec-fileplay-tonedet", dtmfgen_filerec_fileplay_tonedet),
                               TEST_NO_TAG("Separate two mono inputs into stereo channels", two_mono_channel_separation),
+                              TEST_NO_TAG("Separate channels with virtual clock offset and gaps", two_mono_virtual_clock_offset),
                               TEST_NO_TAG("Mix two mono files into one stereo file", two_mono_into_one_stereo),
                               TEST_NO_TAG("Mix two mono files into one stereo file with unsynchronized inputs",
                                           two_mono_into_one_stereo_with_unsynchronized_inputs),
