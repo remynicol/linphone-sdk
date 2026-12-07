@@ -65,7 +65,7 @@ jobs:
         run: |
           set -euxo pipefail
           ccache --zero-stats
-          cmake --preset=default -B build-recording -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_UNIT_TESTS=ON -DENABLE_TESTS_COMPONENT=ON -DENABLE_MKV=${{ matrix.mkv }} -DENABLE_OPUS=${{ matrix.opus }} -DENABLE_VIDEO=${{ matrix.video }} -DENABLE_VPX=${{ matrix.video }} -DENABLE_AV1=OFF -DENABLE_OPENH264=${{ matrix.h264 }} -DENABLE_NON_FREE_FEATURES=${{ matrix.h264 }} -DENABLE_QRCODE=OFF -DENABLE_SCREENSHARING=OFF -DENABLE_DOC=OFF -DENABLE_STRICT=OFF -DBUILD_LIBLINPHONE=${{ matrix.liblinphone }} -DBUILD_BELLESIP=${{ matrix.liblinphone }} -DENABLE_CXX_WRAPPER=OFF -DENABLE_TOOLS=OFF
+          cmake --preset=default -B build-recording -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_UNIT_TESTS=ON -DENABLE_TESTS_COMPONENT=ON -DENABLE_MKV=${{ matrix.mkv }} -DENABLE_OPUS=${{ matrix.opus }} -DENABLE_VIDEO=${{ matrix.video }} -DENABLE_VPX=${{ matrix.video }} -DENABLE_AV1=OFF -DENABLE_OPENH264=${{ matrix.h264 }} -DENABLE_NON_FREE_FEATURES=${{ matrix.h264 }} -DENABLE_QRCODE=OFF -DENABLE_SCREENSHARING=OFF -DENABLE_DOC=OFF -DENABLE_STRICT=OFF -DBUILD_LIBLINPHONE=${{ matrix.liblinphone }} -DBUILD_BELLESIP=ON -DENABLE_CXX_WRAPPER=OFF -DENABLE_TOOLS=OFF
       - name: Build recording and call testers
         run: |
           set -euxo pipefail
