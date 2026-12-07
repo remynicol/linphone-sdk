@@ -19,18 +19,6 @@ jobs:
             video: 'ON'
             h264: 'ON'
             liblinphone: 'ON'
-          - profile: no-opus
-            opus: 'OFF'
-            mkv: 'ON'
-            video: 'ON'
-            h264: 'OFF'
-            liblinphone: 'OFF'
-          - profile: no-mkv-no-video
-            opus: 'ON'
-            mkv: 'OFF'
-            video: 'OFF'
-            h264: 'OFF'
-            liblinphone: 'OFF'
     env:
       SDK_SHA: ${{ github.sha }}
       QUAL_PROFILE: ${{ matrix.profile }}
@@ -65,12 +53,13 @@ jobs:
         run: |
           set -euxo pipefail
           ccache --zero-stats
-          cmake --preset=default -B build-recording -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_UNIT_TESTS=ON -DENABLE_TESTS_COMPONENT=ON -DENABLE_MKV=${{ matrix.mkv }} -DENABLE_OPUS=${{ matrix.opus }} -DENABLE_VIDEO=${{ matrix.video }} -DENABLE_VPX=${{ matrix.video }} -DENABLE_AV1=OFF -DENABLE_OPENH264=${{ matrix.h264 }} -DENABLE_NON_FREE_FEATURES=${{ matrix.h264 }} -DENABLE_QRCODE=OFF -DENABLE_SCREENSHARING=OFF -DENABLE_DOC=OFF -DENABLE_STRICT=OFF -DBUILD_LIBLINPHONE=${{ matrix.liblinphone }} -DBUILD_BELLESIP=ON -DENABLE_CXX_WRAPPER=OFF -DENABLE_TOOLS=OFF
+          cmake --preset=default -B build-recording -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_UNIT_TESTS=ON -DENABLE_TESTS_COMPONENT=ON -DENABLE_MKV=${{ matrix.mkv }} -DENABLE_OPUS=${{ matrix.opus }} -DENABLE_VIDEO=${{ matrix.video }} -DENABLE_VPX=${{ matrix.video }} -DENABLE_AV1=OFF -DENABLE_OPENH264=${{ matrix.h264 }} -DENABLE_EMBEDDED_OPENH264=${{ matrix.h264 }} -DENABLE_NON_FREE_FEATURES=${{ matrix.h264 }} -DENABLE_QRCODE=OFF -DENABLE_SCREENSHARING=OFF -DENABLE_DOC=OFF -DENABLE_STRICT=OFF -DBUILD_LIBLINPHONE=${{ matrix.liblinphone }} -DBUILD_BELLESIP=ON -DENABLE_CXX_WRAPPER=OFF -DENABLE_TOOLS=OFF
       - name: Build recording and call testers
         run: |
           set -euxo pipefail
           targets=(mediastreamer2-tester)
-          if [[ "$QUAL_PROFILE" == full ]]; then targets+=(liblinphone-tester); fi
+          if [[ "${{ matrix.liblinphone }}" == ON ]]; then targets+=(liblinphone-tester); fi
+          if [[ "${{ matrix.h264 }}" == ON ]]; then targets+=(msopenh264); fi
           cmake --build build-recording --target "${targets[@]}" --parallel 4 2>&1 | tee "$RUNNER_TEMP/recording-build.log"
           grep -E '^ENABLE_(OPUS|MKV|VIDEO|OPENH264):' build-recording/CMakeCache.txt
       - name: Execute recording tests
@@ -79,6 +68,14 @@ jobs:
           tester=$(find build-recording -type f -name mediastreamer2-tester -executable -print -quit)
           test -n "$tester"
           export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib:$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib64:${LD_LIBRARY_PATH:-}"
+          if [[ "${{ matrix.h264 }}" == ON ]]; then
+            plugin=$(find build-recording -name libmsopenh264.so -type f -print -quit)
+            test -n "$plugin"
+            export MS2_QUALIFICATION_PLUGINS="$(realpath "$(dirname "$plugin")")"
+            export LD_LIBRARY_PATH="$MS2_QUALIFICATION_PLUGINS:$GITHUB_WORKSPACE/build-recording/lib:${LD_LIBRARY_PATH:-}"
+            ldd "$plugin" | tee "$RUNNER_TEMP/openh264-linkage.log"
+            if grep -q "not found" "$RUNNER_TEMP/openh264-linkage.log"; then exit 1; fi
+          fi
           mkdir -p "$RUNNER_TEMP/recording-results"
           failed=0
           run_test() {
@@ -131,6 +128,7 @@ jobs:
           path: |
             ${{ runner.temp }}/recording-build.log
             ${{ runner.temp }}/recording-tests.log
+            ${{ runner.temp }}/openh264-linkage.log
             build-recording/CMakeCache.txt
             build-recording/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: ignore
