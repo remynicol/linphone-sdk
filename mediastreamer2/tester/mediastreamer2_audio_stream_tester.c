@@ -1909,8 +1909,8 @@ static void reference_smff_h264_mono(void) {
 	rv = video_stream_new2(_factory,"127.0.0.1",base_port+11,base_port+12);
 	video_stream_set_display_filter_name(lv,"MSVoidSink");
 	video_stream_set_display_filter_name(rv,"MSVoidSink");
-	if (!BC_ASSERT_EQUAL(video_stream_start(lv,profile,"127.0.0.1",base_port+11,base_port+12,H264_PAYLOAD_TYPE,50,camera),0,int,"%d")) goto cleanup;
-	if (!BC_ASSERT_EQUAL(video_stream_start(rv,profile,"127.0.0.1",base_port+9,base_port+10,H264_PAYLOAD_TYPE,50,camera),0,int,"%d")) goto cleanup;
+	if (!BC_ASSERT_EQUAL(video_stream_start(lv,profile,"127.0.0.1",base_port+11,"127.0.0.1",base_port+12,H264_PAYLOAD_TYPE,50,camera),0,int,"%d")) goto cleanup;
+	if (!BC_ASSERT_EQUAL(video_stream_start(rv,profile,"127.0.0.1",base_port+9,"127.0.0.1",base_port+10,H264_PAYLOAD_TYPE,50,camera),0,int,"%d")) goto cleanup;
 	audio_stream_link_video(local,lv);
 	linked = TRUE;
 	wait_for_until(&local->ms,&remote->ms,&dummy,1,300);
