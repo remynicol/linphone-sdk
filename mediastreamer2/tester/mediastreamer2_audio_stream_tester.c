@@ -1893,7 +1893,7 @@ static void check_incompatible_video_append(AudioStream *stream, VideoStream *vi
 	    !BC_ASSERT_PTR_NOT_NULL(original.fmt)) return;
 
 	/* Announce a different video codec without requiring another RTP encoder. */
-	incompatible.fmt = ms_factory_get_video_format(_factory, "H264", original.fmt->vsize, original.fmt->fps, NULL);
+	incompatible.fmt = ms_factory_get_video_format(_factory, strcasecmp(original.fmt->encoding, "h264") == 0 ? "VP8" : "H264", original.fmt->vsize, original.fmt->fps, NULL);
 	if (BC_ASSERT_TRUE(ms_filter_call_method(sink, MS_FILTER_SET_INPUT_FMT, &incompatible) == 0)) {
 		BC_ASSERT_EQUAL(audio_stream_mixed_record_start(stream), -1, int, "%d");
 		BC_ASSERT_TRUE(recording_file_digest(path, &after));
@@ -1922,7 +1922,7 @@ static void check_live_video_format_change(AudioStream *local, AudioStream *remo
 	BC_ASSERT_TRUE(audio_stream_mixed_record_is_running(local));
 	/* Announce a different codec on the real recording ITC sink, while
 	 * the existing video packets are still being produced. */
-	changed.fmt = ms_factory_get_video_format(_factory, "H264", original.fmt->vsize, original.fmt->fps, NULL);
+	changed.fmt = ms_factory_get_video_format(_factory, strcasecmp(original.fmt->encoding, "h264") == 0 ? "VP8" : "H264", original.fmt->vsize, original.fmt->fps, NULL);
 	BC_ASSERT_EQUAL(ms_filter_call_method(video->recorder_output, MS_FILTER_SET_INPUT_FMT, &changed), 0, int, "%d");
 	audio_stream_iterate(local);
 	BC_ASSERT_FALSE(audio_stream_mixed_record_is_running(local));
@@ -2162,7 +2162,7 @@ static void mixed_recording_channels_extended(const char *extension, MSFilterId 
 		wait_for_until(&local->ms, &remote->ms, &dummy, 1, 300);
 	}
 #ifdef VIDEO_ENABLED
-	if (with_video && !add_video_during_recording && !no_video_packets && !delayed_keyframe && strcasecmp(video_codec, "vp8") == 0) {
+	if (separate && with_video && !add_video_during_recording && !no_video_packets && !delayed_keyframe && !qualification_smff_diagnostic) {
 		check_incompatible_video_append(local, local_video, record_file);
 		check_live_video_format_change(local, remote, local_video, remote_video, record_file);
 	}
