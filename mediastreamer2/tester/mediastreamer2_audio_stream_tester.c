@@ -1697,6 +1697,8 @@ static void voice_activity_detection(void) {
 }
 
 /* Generate deterministic, different mono sources without requiring a sound card. */
+static bool_t qualification_smff_diagnostic = FALSE;
+
 static bool_t write_recording_test_tone(const char *path, int frequency) {
 	const int sample_rate = 8000, frames = 8000 * 16;
 	unsigned char header[44] = {
@@ -1983,13 +1985,17 @@ static void mixed_recording_channels_extended(const char *extension, MSFilterId 
 	RtpProfile *profile = NULL;
 	char *local_name = ms_tester_get_random_filename("recording-local-", ".wav");
 	char *remote_name = ms_tester_get_random_filename("recording-remote-", ".wav");
-	char *record_name = ms_tester_get_random_filename("recording-channels-", extension);
+	char *record_name = qualification_smff_diagnostic ?
+		bctbx_strdup(separate ? (native_opus ? "diagnostic-stereo-opus.smff" : "diagnostic-stereo-pcmu.smff") :
+		                        (native_opus ? "diagnostic-mono-opus.smff" : "diagnostic-mono-pcmu.smff")) :
+		ms_tester_get_random_filename("recording-channels-", extension);
 	char *local_file = bc_tester_file(local_name);
 	char *remote_file = bc_tester_file(remote_name);
 	char *record_file = bc_tester_file(record_name);
 	int dummy = 0;
 	bool_t recorded = FALSE;
 	int segment_boundary = 0;
+	if (qualification_smff_diagnostic) unlink(record_file);
 	int audio_payload = native_opus ? OPUS_PAYLOAD_TYPE : 0;
 	MSFilter *player_probe = ms_factory_create_filter(_factory, player_id);
 	if (!player_probe || (player_id != MS_FILE_PLAYER_ID && !ms_factory_codec_supported(_factory, "opus"))) {
@@ -2108,6 +2114,26 @@ static void mixed_recording_channels_extended(const char *extension, MSFilterId 
 #endif
 		BC_ASSERT_EQUAL(audio_stream_mixed_record_stop(local), 0, int, "%d");
 #ifdef VIDEO_ENABLED
+		if (qualification_smff_diagnostic && i == 0) {
+			/* Retain a copy before append so the failure can be localized. */
+			char *first = ms_strdup_printf("%s.first", record_file);
+			FILE *input = fopen(record_file, "rb");
+			FILE *output = fopen(first, "wb");
+			unsigned char bytes[4096];
+			size_t n;
+			if (BC_ASSERT_PTR_NOT_NULL(input) && BC_ASSERT_PTR_NOT_NULL(output)) {
+				while ((n = fread(bytes, 1, sizeof(bytes), input)) > 0) {
+					if (!BC_ASSERT_EQUAL(fwrite(bytes, 1, n, output), n, size_t, "%zu")) break;
+				}
+				BC_ASSERT_FALSE(ferror(input));
+			}
+			if (input) fclose(input);
+			if (output) fclose(output);
+			bctbx_free(first);
+			ms_message("SMFF H264 diagnostic: checking first segment before append");
+			check_recording_channels(record_file, player_id, separate, TRUE, video_codec, 0);
+			ms_message("SMFF H264 diagnostic: first segment check complete; appending second segment");
+		}
 		if (delayed_keyframe && i == 0) {
 			/* Decode the first segment independently, then record its duration before appending. */
 			check_recording_channels(record_file, player_id, separate, TRUE, video_codec, 0);
@@ -2142,7 +2168,7 @@ static void mixed_recording_channels_extended(const char *extension, MSFilterId 
 	if (!with_video && separate && player_id != MS_FILE_PLAYER_ID) {
 		check_late_recording_format(local, remote, player_id == MS_SMFF_PLAYER_ID);
 	}
-	if (!separate && player_id != MS_FILE_PLAYER_ID) {
+	if (!separate && player_id != MS_FILE_PLAYER_ID && !qualification_smff_diagnostic) {
 		uint64_t before = 0, after = 0;
 		audio_stream_stop(local);
 		local = NULL;
@@ -2173,7 +2199,7 @@ cleanup:
 	if (player_probe) ms_filter_destroy(player_probe);
 	unlink(local_file);
 	unlink(remote_file);
-	unlink(record_file);
+	if (!qualification_smff_diagnostic) unlink(record_file);
 	bctbx_free(local_file);
 	bctbx_free(remote_file);
 	bctbx_free(record_file);
@@ -2204,6 +2230,17 @@ static void separate_recording_delayed_vp8(void) {
 static void separate_recording_delayed_h264(void) {
 	mixed_recording_channels_extended(".mkv", MS_MKV_PLAYER_ID, TRUE, TRUE, FALSE, TRUE, FALSE, TRUE, "h264", TRUE);
 }
+
+static void smff_h264_diagnostic(bool_t separate, bool_t native_opus) {
+	qualification_smff_diagnostic = TRUE;
+	mixed_recording_channels_extended(".smff", MS_SMFF_PLAYER_ID, separate, TRUE, FALSE, TRUE, FALSE, native_opus, "h264", FALSE);
+	qualification_smff_diagnostic = FALSE;
+}
+
+static void smff_h264_diagnostic_mono_pcmu(void) { smff_h264_diagnostic(FALSE, FALSE); }
+static void smff_h264_diagnostic_mono_opus(void) { smff_h264_diagnostic(FALSE, TRUE); }
+static void smff_h264_diagnostic_stereo_pcmu(void) { smff_h264_diagnostic(TRUE, FALSE); }
+static void smff_h264_diagnostic_stereo_opus(void) { smff_h264_diagnostic(TRUE, TRUE); }
 
 static void separate_recording_h264_smff(void) {
 	mixed_recording_channels_extended(".smff", MS_SMFF_PLAYER_ID, TRUE, TRUE, FALSE, TRUE, FALSE, TRUE, "h264", FALSE);
@@ -2411,6 +2448,10 @@ static test_t tests[] = {
     TEST_NO_TAG("Separate MKV delayed VP8 keyframe", separate_recording_delayed_vp8),
     TEST_NO_TAG("Separate MKV delayed H264 keyframe", separate_recording_delayed_h264),
     TEST_NO_TAG("Separate H264 SMFF recording with Opus RTP", separate_recording_h264_smff),
+    TEST_NO_TAG("Diagnostic H264 SMFF mono PCMU", smff_h264_diagnostic_mono_pcmu),
+    TEST_NO_TAG("Diagnostic H264 SMFF mono Opus", smff_h264_diagnostic_mono_opus),
+    TEST_NO_TAG("Diagnostic H264 SMFF stereo PCMU", smff_h264_diagnostic_stereo_pcmu),
+    TEST_NO_TAG("Diagnostic H264 SMFF stereo Opus", smff_h264_diagnostic_stereo_opus),
 #endif
     TEST_NO_TAG("Reject incompatible separate recording destination", separate_recording_reject_incompatible_file),
 #ifdef VIDEO_ENABLED
