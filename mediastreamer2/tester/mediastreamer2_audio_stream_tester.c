@@ -1697,8 +1697,9 @@ static void voice_activity_detection(void) {
 }
 
 /* Generate deterministic, different mono sources without requiring a sound card. */
-static bool_t write_recording_test_tone(const char *path, int frequency) {
-	const int sample_rate = 8000, frames = 8000 * 16;
+static bool_t write_recording_test_tone_sequence(const char *path, int first_frequency, int second_frequency,
+                                                 int seconds, int change_second) {
+	const int sample_rate = 8000, frames = sample_rate * seconds;
 	unsigned char header[44] = {
 	    'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ',
 	    16, 0, 0, 0, 1, 0, 1, 0, 0x40, 0x1f, 0, 0, 0x80, 0x3e, 0, 0,
@@ -1713,6 +1714,7 @@ static bool_t write_recording_test_tone(const char *path, int frequency) {
 	}
 	ok = fwrite(header, 1, sizeof(header), file) == sizeof(header);
 	for (int i = 0; i < frames && ok; ++i) {
+		int frequency = i < sample_rate * change_second ? first_frequency : second_frequency;
 		int16_t sample = (int16_t)(8000 * sin(6.283185307179586 * frequency * i / sample_rate));
 		unsigned char pcm[2] = {(unsigned char)sample, (unsigned char)((uint16_t)sample >> 8)};
 		ok = fwrite(pcm, 1, sizeof(pcm), file) == sizeof(pcm);
@@ -1720,6 +1722,10 @@ static bool_t write_recording_test_tone(const char *path, int frequency) {
 	ok = fclose(file) == 0 && ok;
 	BC_ASSERT_TRUE(ok);
 	return ok;
+}
+
+static bool_t write_recording_test_tone(const char *path, int frequency) {
+	return write_recording_test_tone_sequence(path, frequency, frequency, 16, 16);
 }
 
 typedef struct RecordingSpectrum {
@@ -1752,7 +1758,7 @@ static void measure_recording_block(RecordingSpectrum *spectrum, mblk_t *block, 
 	spectrum->frames += frames;
 }
 
-static void check_recording_channels(const char *path, MSFilterId player_id, bool_t separate, bool_t with_video) {
+static void check_recording_channels(const char *path, MSFilterId player_id, bool_t separate, bool_t with_video, const char *video_codec) {
 	MSFilter *player = ms_factory_create_filter(_factory, player_id);
 	MSFilter *decoder = NULL;
 	MSFilter *video_decoder = NULL, *video_sink = NULL;
@@ -1779,7 +1785,7 @@ static void check_recording_channels(const char *path, MSFilterId player_id, boo
 		BC_ASSERT_TRUE(ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &video_format) == 0);
 		if (BC_ASSERT_PTR_NOT_NULL(video_format.fmt)) {
 			BC_ASSERT_EQUAL(video_format.fmt->type, MSVideo, int, "%d");
-			BC_ASSERT_TRUE(strcasecmp(video_format.fmt->encoding, "vp8") == 0);
+			BC_ASSERT_TRUE(strcasecmp(video_format.fmt->encoding, video_codec) == 0);
 			video_decoder = ms_factory_create_decoder(_factory, video_format.fmt->encoding);
 			video_sink = ms_factory_create_filter(_factory, MS_VOID_SINK_ID);
 			if (!BC_ASSERT_PTR_NOT_NULL(video_decoder) || !BC_ASSERT_PTR_NOT_NULL(video_sink)) goto cleanup;
@@ -1967,8 +1973,9 @@ static void check_late_recording_format(AudioStream *local, AudioStream *remote,
 	}
 }
 
-static void mixed_recording_channels(const char *extension, MSFilterId player_id, bool_t separate, bool_t with_video,
-                                     bool_t add_video_during_recording, bool_t use_rtcp_feedback, bool_t no_video_packets) {
+static void mixed_recording_channels_extended(const char *extension, MSFilterId player_id, bool_t separate, bool_t with_video,
+                                     bool_t add_video_during_recording, bool_t use_rtcp_feedback, bool_t no_video_packets,
+                                     bool_t native_opus, const char *video_codec) {
 	AudioStream *local = NULL, *remote = NULL;
 #ifdef VIDEO_ENABLED
 	VideoStream *local_video = NULL, *remote_video = NULL;
@@ -1983,6 +1990,7 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 	char *record_file = bc_tester_file(record_name);
 	int dummy = 0;
 	bool_t recorded = FALSE;
+	int audio_payload = native_opus ? OPUS_PAYLOAD_TYPE : 0;
 	MSFilter *player_probe = ms_factory_create_filter(_factory, player_id);
 	if (!player_probe || (player_id != MS_FILE_PLAYER_ID && !ms_factory_codec_supported(_factory, "opus"))) {
 		BC_PASS("Recording format or Opus unavailable in this build");
@@ -1990,8 +1998,8 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 	}
 	if (with_video) {
 #ifdef VIDEO_ENABLED
-		if (!ms_factory_codec_supported(_factory, "vp8")) {
-			BC_PASS("VP8 unavailable in this build");
+		if (!ms_factory_codec_supported(_factory, video_codec)) {
+			BC_FAIL("Requested video codec unavailable in this build");
 			goto cleanup;
 		}
 #else
@@ -2003,40 +2011,43 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 	local = audio_stream_new2(_factory, "127.0.0.1", MARIELLE_RTP_PORT, MARIELLE_RTCP_PORT);
 	remote = audio_stream_new2(_factory, "127.0.0.1", MARGAUX_RTP_PORT, MARGAUX_RTCP_PORT);
 	profile = rtp_profile_new("recording channel test");
-	rtp_profile_set_payload(profile, 0, &payload_type_pcmu8000);
+	rtp_profile_set_payload(profile, audio_payload, native_opus ? &payload_type_opus : &payload_type_pcmu8000);
+	if (native_opus && !BC_ASSERT_TRUE(ms_factory_codec_supported(_factory, "opus"))) goto cleanup;
 	audio_stream_set_features(local, AUDIO_STREAM_FEATURE_MIXED_RECORDING);
 	audio_stream_set_features(remote, 0);
 	if (separate) BC_ASSERT_EQUAL(audio_stream_enable_separate_recording_channels(local, TRUE), 0, int, "%d");
 	BC_ASSERT_EQUAL(audio_stream_set_mixed_record_file(local, record_file), 0, int, "%d");
 	if (!BC_ASSERT_TRUE(audio_stream_start_with_files(remote, profile, "127.0.0.1", MARIELLE_RTP_PORT,
-	                                                  MARIELLE_RTCP_PORT, 0, 50, remote_file, NULL) == 0))
+	                                                  MARIELLE_RTCP_PORT, audio_payload, 50, remote_file, NULL) == 0))
 		goto cleanup;
 	if (!BC_ASSERT_TRUE(audio_stream_start_with_files(local, profile, "127.0.0.1", MARGAUX_RTP_PORT,
-	                                                  MARGAUX_RTCP_PORT, 0, 50, local_file, NULL) == 0))
+	                                                  MARGAUX_RTCP_PORT, audio_payload, 50, local_file, NULL) == 0))
 		goto cleanup;
 	BC_ASSERT_EQUAL(audio_stream_enable_separate_recording_channels(local, !separate), -1, int, "%d");
 #ifdef VIDEO_ENABLED
 	if (with_video) {
 		MSWebCam *camera = mediastreamer2_tester_get_mire(_factory);
 		if (!BC_ASSERT_PTR_NOT_NULL(camera)) goto cleanup;
-		PayloadType *vp8 = payload_type_clone(&payload_type_vp8);
+		bool_t h264 = strcasecmp(video_codec, "h264") == 0;
+		int video_payload = h264 ? H264_PAYLOAD_TYPE : VP8_PAYLOAD_TYPE;
+		PayloadType *vp8 = payload_type_clone(h264 ? &payload_type_h264 : &payload_type_vp8);
 		if (use_rtcp_feedback) {
 			PayloadTypeAvpfParams avpf = {0};
 			avpf.features = PAYLOAD_TYPE_AVPF_FIR | PAYLOAD_TYPE_AVPF_PLI;
 			payload_type_set_flag(vp8, PAYLOAD_TYPE_RTCP_FEEDBACK_ENABLED);
 			payload_type_set_avpf_params(vp8, avpf);
 		}
-		rtp_profile_set_payload(profile, VP8_PAYLOAD_TYPE, vp8);
+		rtp_profile_set_payload(profile, video_payload, vp8);
 		local_video = video_stream_new2(_factory, "127.0.0.1", base_port + 9, base_port + 10);
 		remote_video = video_stream_new2(_factory, "127.0.0.1", base_port + 11, base_port + 12);
 		video_stream_set_display_filter_name(local_video, "MSVoidSink");
 		video_stream_set_display_filter_name(remote_video, "MSVoidSink");
 		if (!BC_ASSERT_TRUE(video_stream_start(local_video, profile, "127.0.0.1", base_port + 11,
-		                                       "127.0.0.1", base_port + 12, VP8_PAYLOAD_TYPE, 50, camera) == 0)) goto cleanup;
+		                                       "127.0.0.1", base_port + 12, video_payload, 50, camera) == 0)) goto cleanup;
 		/* For the missing-key-frame scenario the peer sends no video packets. */
 		if (!no_video_packets &&
 		    !BC_ASSERT_TRUE(video_stream_start(remote_video, profile, "127.0.0.1", base_port + 9,
-		                                       "127.0.0.1", base_port + 10, VP8_PAYLOAD_TYPE, 50, camera) == 0)) goto cleanup;
+		                                       "127.0.0.1", base_port + 10, video_payload, 50, camera) == 0)) goto cleanup;
 		if (!add_video_during_recording) {
 			audio_stream_link_video(local, local_video);
 			video_linked = TRUE;
@@ -2096,7 +2107,7 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 		wait_for_until(&local->ms, &remote->ms, &dummy, 1, 300);
 	}
 #ifdef VIDEO_ENABLED
-	if (with_video && !add_video_during_recording && !no_video_packets) {
+	if (with_video && !add_video_during_recording && !no_video_packets && strcasecmp(video_codec, "vp8") == 0) {
 		check_incompatible_video_append(local, local_video, record_file);
 		check_live_video_format_change(local, remote, local_video, remote_video, record_file);
 	}
@@ -2115,7 +2126,7 @@ static void mixed_recording_channels(const char *extension, MSFilterId player_id
 		BC_ASSERT_EQUAL(audio_stream_enable_separate_recording_channels(local, TRUE), 0, int, "%d");
 		BC_ASSERT_EQUAL(audio_stream_set_mixed_record_file(local, record_file), 0, int, "%d");
 		if (!BC_ASSERT_TRUE(audio_stream_start_with_files(local, profile, "127.0.0.1", MARGAUX_RTP_PORT,
-		                                                  MARGAUX_RTCP_PORT, 0, 50, local_file, NULL) == 0))
+		                                                  MARGAUX_RTCP_PORT, audio_payload, 50, local_file, NULL) == 0))
 			goto cleanup;
 		BC_ASSERT_EQUAL(audio_stream_mixed_record_start(local), -1, int, "%d");
 		BC_ASSERT_TRUE(recording_file_digest(record_file, &after));
@@ -2132,7 +2143,7 @@ cleanup:
 	if (remote) audio_stream_stop(remote);
 	if (profile) rtp_profile_destroy(profile);
 	if (recorded) check_recording_channels(record_file, player_id, separate,
-	                                       with_video && !add_video_during_recording && !no_video_packets);
+	                                       with_video && !add_video_during_recording && !no_video_packets, video_codec);
 	if (player_probe) ms_filter_destroy(player_probe);
 	unlink(local_file);
 	unlink(remote_file);
@@ -2144,6 +2155,26 @@ cleanup:
 	bctbx_free(remote_name);
 	bctbx_free(record_name);
 }
+
+static void mixed_recording_channels(const char *extension, MSFilterId player_id, bool_t separate, bool_t with_video,
+                                     bool_t add_video_during_recording, bool_t use_rtcp_feedback, bool_t no_video_packets) {
+	mixed_recording_channels_extended(extension, player_id, separate, with_video, add_video_during_recording,
+	                                  use_rtcp_feedback, no_video_packets, FALSE, "vp8");
+}
+
+static void separate_recording_native_opus(void) {
+	mixed_recording_channels_extended(".mkv", MS_MKV_PLAYER_ID, TRUE, FALSE, FALSE, FALSE, FALSE, TRUE, "vp8");
+}
+
+#ifdef VIDEO_ENABLED
+static void separate_recording_h264_mkv(void) {
+	mixed_recording_channels_extended(".mkv", MS_MKV_PLAYER_ID, TRUE, TRUE, FALSE, TRUE, FALSE, TRUE, "h264");
+}
+
+static void separate_recording_h264_smff(void) {
+	mixed_recording_channels_extended(".smff", MS_SMFF_PLAYER_ID, TRUE, TRUE, FALSE, TRUE, FALSE, TRUE, "h264");
+}
+#endif
 
 static void mixed_recording_default_mono(void) {
 	mixed_recording_channels(".wav", MS_FILE_PLAYER_ID, FALSE, FALSE, FALSE, FALSE, FALSE);
@@ -2301,7 +2332,173 @@ cleanup:
 	bctbx_free(raw_path);
 }
 
+/* Run only in reduced-feature qualification builds. Require at least one unavailable
+ * multimedia recording path; never report success solely because a test was skipped. */
+static void separate_recording_without_optional_features(void) {
+	const char *extensions[] = {".mkv", ".mka", ".smff"};
+	MSFilterId recorders[] = {MS_MKV_RECORDER_ID, MS_MKV_RECORDER_ID, MS_SMFF_RECORDER_ID};
+	MSFilter *opus = ms_factory_create_filter(_factory, MS_OPUS_ENC_ID);
+	unsigned exercised = 0;
+	for (unsigned i = 0; i < sizeof(recorders) / sizeof(recorders[0]); ++i) {
+		MSFilter *probe = ms_factory_create_filter(_factory, recorders[i]);
+		bool_t unavailable = !probe || !opus;
+		if (probe) ms_filter_destroy(probe);
+		if (!unavailable) continue;
+		++exercised;
+		char *name = ms_tester_get_random_filename("recording-no-optional-", extensions[i]);
+		char *path = bc_tester_file(name);
+		RtpProfile *profile = rtp_profile_new("recording without optional features");
+		AudioStream *stream = audio_stream_new2(_factory, "127.0.0.1", MARIELLE_RTP_PORT, MARIELLE_RTCP_PORT);
+		uint64_t digest = 0;
+		rtp_profile_set_payload(profile, 0, &payload_type_pcmu8000);
+		audio_stream_set_features(stream, AUDIO_STREAM_FEATURE_MIXED_RECORDING);
+		BC_ASSERT_EQUAL(audio_stream_enable_separate_recording_channels(stream, TRUE), 0, int, "%d");
+		BC_ASSERT_EQUAL(audio_stream_set_mixed_record_file(stream, path), 0, int, "%d");
+		if (BC_ASSERT_TRUE(audio_stream_start_with_files(stream, profile, "127.0.0.1", MARGAUX_RTP_PORT,
+		                                                MARGAUX_RTCP_PORT, 0, 50, NULL, NULL) == 0)) {
+			BC_ASSERT_EQUAL(audio_stream_mixed_record_start(stream), -1, int, "%d");
+			BC_ASSERT_FALSE(recording_file_digest(path, &digest));
+		}
+		audio_stream_stop(stream);
+		rtp_profile_destroy(profile);
+		unlink(path);
+		bctbx_free(path);
+		bctbx_free(name);
+	}
+	if (opus) ms_filter_destroy(opus);
+	BC_ASSERT_GREATER_STRICT(exercised, 0u, unsigned, "%u");
+}
+
+/* A two-minute real-time RTP recording with distinct content on both sides
+ * of a four-second stop/resume gap. Validate every interior one-second window
+ * instead of summing the spectrum over the entire output. */
+static void check_long_recording_wav(const char *path) {
+	const int sample_rate = 8000;
+	const int tones[] = {400, 900, 650, 1250};
+	unsigned char header[44], pcm[160 * 4];
+	FILE *file = fopen(path, "rb");
+	if (!BC_ASSERT_PTR_NOT_NULL(file)) return;
+	if (!BC_ASSERT_EQUAL(fread(header, 1, sizeof(header), file), sizeof(header), size_t, "%zu")) goto end;
+	BC_ASSERT_TRUE(memcmp(header, "RIFF", 4) == 0 && memcmp(header + 8, "WAVEfmt ", 8) == 0);
+	BC_ASSERT_TRUE(memcmp(header + 36, "data", 4) == 0);
+	BC_ASSERT_TRUE(header[20] == 1 && header[21] == 0 && header[22] == 2 && header[23] == 0);
+	BC_ASSERT_TRUE(header[24] == 0x40 && header[25] == 0x1f && header[26] == 0 && header[27] == 0);
+	BC_ASSERT_TRUE(header[32] == 4 && header[33] == 0 && header[34] == 16 && header[35] == 0);
+	uint32_t data_size = 0, riff_size = 0;
+	for (unsigned i = 0; i < 4; ++i) {
+		data_size |= (uint32_t)header[40 + i] << (8 * i);
+		riff_size |= (uint32_t)header[4 + i] << (8 * i);
+	}
+	BC_ASSERT_EQUAL(riff_size, data_size + 36u, uint32_t, "%u");
+	BC_ASSERT_EQUAL(data_size % 4u, 0u, uint32_t, "%u");
+	BC_ASSERT_EQUAL(fseek(file, 0, SEEK_END), 0, int, "%d");
+	BC_ASSERT_EQUAL(ftell(file), (long)data_size + 44, long, "%ld");
+	if (!BC_ASSERT_EQUAL(fseek(file, 44, SEEK_SET), 0, int, "%d")) goto end;
+	double duration = (double)data_size / (sample_rate * 4);
+	BC_ASSERT_TRUE(duration >= 118.0 && duration <= 122.0);
+	unsigned checked_first = 0, checked_second = 0;
+	double power[2][4] = {{0}};
+	unsigned blocks = 0, windows = 0;
+	while (fread(pcm, 1, sizeof(pcm), file) == sizeof(pcm)) {
+		double real[2][4] = {{0}}, imaginary[2][4] = {{0}};
+		for (unsigned i = 0; i < 160; ++i) {
+			for (unsigned c = 0; c < 2; ++c) {
+				unsigned offset = i * 4 + c * 2;
+				int16_t sample = (int16_t)((uint16_t)pcm[offset] | ((uint16_t)pcm[offset + 1] << 8));
+				for (unsigned t = 0; t < 4; ++t) {
+					double phase = 6.283185307179586 * tones[t] * i / sample_rate;
+					real[c][t] += sample * cos(phase);
+					imaginary[c][t] += sample * sin(phase);
+				}
+			}
+		}
+		for (unsigned c = 0; c < 2; ++c)
+			for (unsigned t = 0; t < 4; ++t)
+				power[c][t] += real[c][t] * real[c][t] + imaginary[c][t] * imaginary[c][t];
+		if (++blocks == 50) {
+			int expected = -1;
+			if (windows >= 2 && windows < 58) {
+				expected = 0;
+				++checked_first;
+			} else if (windows >= 62 && windows < 118) {
+				expected = 2;
+				++checked_second;
+			}
+			if (expected >= 0) {
+				for (unsigned c = 0; c < 2; ++c) {
+					unsigned target = (unsigned)expected + c;
+					BC_ASSERT_GREATER_STRICT(power[c][target], 1e10, double, "%f");
+					for (unsigned t = 0; t < 4; ++t)
+						if (t != target) BC_ASSERT_GREATER_STRICT(power[c][target], 10.0 * power[c][t], double, "%f");
+				}
+			}
+			memset(power, 0, sizeof(power));
+			blocks = 0;
+			++windows;
+		}
+	}
+	BC_ASSERT_EQUAL(checked_first, 56u, unsigned, "%u");
+	BC_ASSERT_EQUAL(checked_second, 56u, unsigned, "%u");
+	BC_ASSERT_FALSE(ferror(file));
+	ms_message("Long recording: %.3f seconds, %u first and %u second segment windows checked",
+	           duration, checked_first, checked_second);
+end:
+	fclose(file);
+}
+
+static void separate_recording_long_two_segments(void) {
+	char *local_file = bc_tester_file("qualification-long-local.wav");
+	char *remote_file = bc_tester_file("qualification-long-remote.wav");
+	char *record_file = bc_tester_file("qualification-long-stereo.wav");
+	RtpProfile *profile = rtp_profile_new("long stereo recording");
+	AudioStream *local = NULL, *remote = NULL;
+	int dummy = 0;
+	bool_t complete = FALSE;
+	unlink(record_file);
+	if (!write_recording_test_tone_sequence(local_file, 400, 650, 132, 62) ||
+	    !write_recording_test_tone_sequence(remote_file, 900, 1250, 132, 62))
+		goto cleanup;
+	rtp_profile_set_payload(profile, 0, &payload_type_pcmu8000);
+	local = audio_stream_new2(_factory, "127.0.0.1", MARIELLE_RTP_PORT, MARIELLE_RTCP_PORT);
+	remote = audio_stream_new2(_factory, "127.0.0.1", MARGAUX_RTP_PORT, MARGAUX_RTCP_PORT);
+	audio_stream_set_features(local, AUDIO_STREAM_FEATURE_MIXED_RECORDING);
+	audio_stream_set_features(remote, 0);
+	BC_ASSERT_EQUAL(audio_stream_enable_separate_recording_channels(local, TRUE), 0, int, "%d");
+	BC_ASSERT_EQUAL(audio_stream_set_mixed_record_file(local, record_file), 0, int, "%d");
+	if (!BC_ASSERT_EQUAL(audio_stream_start_with_files(remote, profile, "127.0.0.1", MARIELLE_RTP_PORT,
+	                                                  MARIELLE_RTCP_PORT, 0, 50, remote_file, NULL), 0, int, "%d") ||
+	    !BC_ASSERT_EQUAL(audio_stream_start_with_files(local, profile, "127.0.0.1", MARGAUX_RTP_PORT,
+	                                                  MARGAUX_RTCP_PORT, 0, 50, local_file, NULL), 0, int, "%d"))
+		goto cleanup;
+	wait_for_until(&local->ms, &remote->ms, &dummy, 1, 300);
+	for (int segment = 0; segment < 2; ++segment) {
+		if (!BC_ASSERT_EQUAL(audio_stream_mixed_record_start(local), 0, int, "%d")) goto cleanup;
+		wait_for_until(&local->ms, &remote->ms, &dummy, 1, 60000);
+		if (!BC_ASSERT_EQUAL(audio_stream_mixed_record_stop(local), 0, int, "%d")) goto cleanup;
+		if (segment == 0) wait_for_until(&local->ms, &remote->ms, &dummy, 1, 4000);
+	}
+	complete = TRUE;
+cleanup:
+	if (local) audio_stream_stop(local);
+	if (remote) audio_stream_stop(remote);
+	rtp_profile_destroy(profile);
+	if (complete) check_long_recording_wav(record_file);
+	unlink(local_file);
+	unlink(remote_file);
+	/* Retain the output in the qualification evidence artifact. */
+	bctbx_free(local_file);
+	bctbx_free(remote_file);
+	bctbx_free(record_file);
+}
+
 static test_t tests[] = {
+    TEST_NO_TAG("Separate recording two-minute distinct segments", separate_recording_long_two_segments),
+    TEST_NO_TAG("Separate recording rejects unavailable multimedia features", separate_recording_without_optional_features),
+    TEST_NO_TAG("Separate recording with native Opus RTP", separate_recording_native_opus),
+#ifdef VIDEO_ENABLED
+    TEST_NO_TAG("Separate H264 MKV recording with Opus RTP", separate_recording_h264_mkv),
+    TEST_NO_TAG("Separate H264 SMFF recording with Opus RTP", separate_recording_h264_smff),
+#endif
     TEST_NO_TAG("Reject incompatible separate recording destination", separate_recording_reject_incompatible_file),
 #ifdef VIDEO_ENABLED
     TEST_NO_TAG("Separate audio channels with MKV video", separate_recording_video_mkv),
