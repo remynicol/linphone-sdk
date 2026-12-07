@@ -17,7 +17,7 @@ def inspect(path):
     if set(streams) != {"audio", "video"}:
         check(False, path.name, "missing tracks", list(streams))
         return
-    check(streams["audio"]["channels"] == 2, path.name, "channels", streams["audio"]["channels"])
+    check(streams["audio"]["channels"] == (1 if "mono" in path.name else 2), path.name, "channels", streams["audio"]["channels"])
     check(streams["audio"]["codec_name"] == "opus", path.name, "audio codec")
     check(streams["video"]["codec_name"] == ("h264" if "h264" in path.name else "vp8"), path.name, "video codec")
     spans = {}
@@ -51,7 +51,7 @@ def inspect(path):
         check(abs(a[1]-v[1]) <= 1.0, path.name, "final track skew", abs(a[1]-v[1]))
 
 root = pathlib.Path(sys.argv[1])
-for codec in ("vp8", "h264"):
+for codec in ("vp8", "vp8-mono"):
     p = root / f"qualification-av-{codec}.mkv"
     if not p.is_file():
         check(False, str(p), "missing recording")
