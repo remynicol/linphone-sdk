@@ -62,6 +62,12 @@ jobs:
           if [[ "${{ matrix.h264 }}" == ON ]]; then targets+=(msopenh264); fi
           cmake --build build-recording --target "${targets[@]}" --parallel 4 2>&1 | tee "$RUNNER_TEMP/recording-build.log"
           grep -E '^ENABLE_(OPUS|MKV|VIDEO|OPENH264):' build-recording/CMakeCache.txt
+      - name: Generate HEVC fixtures with system FFmpeg
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/recording-results"
+          env -u LD_LIBRARY_PATH /usr/bin/ffmpeg -version
+          env -u LD_LIBRARY_PATH python3 .github/qualification/check-h265-smff.py generate "$RUNNER_TEMP/recording-results"
       - name: Execute recording tests
         run: |
           set -euo pipefail
@@ -77,7 +83,6 @@ jobs:
             if grep -q "not found" "$RUNNER_TEMP/openh264-linkage.log"; then exit 1; fi
           fi
           mkdir -p "$RUNNER_TEMP/recording-results"
-          python3 .github/qualification/check-h265-smff.py generate "$RUNNER_TEMP/recording-results"
           failed=0
           run_test() {
             if ! "$tester" --resource-dir "$GITHUB_WORKSPACE/mediastreamer2/tester" --writable-dir "$RUNNER_TEMP/recording-results" --suite "$1" --test "$2" 2>&1 | tee -a "$RUNNER_TEMP/recording-tests.log"; then
@@ -110,7 +115,7 @@ jobs:
         if: always()
         run: |
           set -o pipefail
-          python3 .github/qualification/check-h265-smff.py verify "$RUNNER_TEMP/recording-results" 2>&1 | tee "$RUNNER_TEMP/h265-frame-verification.log"
+          env -u LD_LIBRARY_PATH python3 .github/qualification/check-h265-smff.py verify "$RUNNER_TEMP/recording-results" 2>&1 | tee "$RUNNER_TEMP/h265-frame-verification.log"
       - name: Cache statistics
         if: always()
         run: ccache --show-stats || true
