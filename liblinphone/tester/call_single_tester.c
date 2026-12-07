@@ -18,6 +18,8 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stdint.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -7866,6 +7868,203 @@ static void call_recording_without_record_aware(void) {
 	call_recording_with_record_aware_base(FALSE, FALSE);
 }
 
+/* Direct, server-independent SIP regression for the separate recording contribution.
+ * Keep these tests on a qualification branch until their upstream scope is agreed. */
+static bool_t stereo_qualification_digest(const char *path, uint64_t *digest, size_t *length) {
+	FILE *file = fopen(path, "rb");
+	unsigned char buffer[4096];
+	size_t count;
+	if (!file) return FALSE;
+	*digest = UINT64_C(14695981039346656037);
+	*length = 0;
+	while ((count = fread(buffer, 1, sizeof(buffer), file)) > 0) {
+		*length += count;
+		for (size_t i = 0; i < count; ++i) {
+			*digest ^= buffer[i];
+			*digest *= UINT64_C(1099511628211);
+		}
+	}
+	bool_t ok = !ferror(file);
+	fclose(file);
+	return ok;
+}
+
+static void stereo_qualification_local_call(bool_t record_aware, bool_t video_transition) {
+	LinphoneCoreManager *caller = linphone_core_manager_create("empty_rc");
+	LinphoneCoreManager *callee = linphone_core_manager_create("empty_rc");
+	LinphoneTransports *transport = linphone_factory_create_transports(linphone_factory_get());
+	LinphoneAddress *destination = linphone_address_new("sip:callee@127.0.0.1");
+	char *recording = bc_tester_file(video_transition ? "qualification-stereo-transition.mkv" :
+	                                  (record_aware ? "qualification-stereo-aware.wav" : "qualification-stereo-local.wav"));
+	char *source = bc_tester_res("sounds/hello8000.wav");
+	LinphoneCall *call = NULL, *incoming = NULL;
+	int dummy = 0;
+	uint64_t before = 0, after = 0;
+	size_t before_size = 0, after_size = 0;
+
+	remove(recording);
+	linphone_transports_set_udp_port(transport, LC_SIP_TRANSPORT_RANDOM);
+	linphone_core_set_transports(caller->lc, transport);
+	linphone_core_set_transports(callee->lc, transport);
+	linphone_transports_unref(transport);
+	linphone_core_enable_ipv6(caller->lc, FALSE);
+	linphone_core_enable_ipv6(callee->lc, FALSE);
+	linphone_config_set_int(linphone_core_get_config(caller->lc), "sound", "recording_separate_channels", 1);
+	linphone_core_set_record_aware_enabled(caller->lc, record_aware);
+	linphone_core_set_record_aware_enabled(callee->lc, record_aware);
+	linphone_core_set_use_files(caller->lc, TRUE);
+	linphone_core_set_use_files(callee->lc, TRUE);
+	linphone_core_set_play_file(caller->lc, source);
+	linphone_core_set_play_file(callee->lc, source);
+	linphone_core_manager_start(caller, FALSE);
+	linphone_core_manager_start(callee, FALSE);
+	transport = linphone_core_get_transports_used(callee->lc);
+	linphone_address_set_port(destination, linphone_transports_get_udp_port(transport));
+	linphone_transports_unref(transport);
+
+	if (video_transition) {
+		LinphoneVideoActivationPolicy *policy = linphone_factory_create_video_activation_policy(linphone_factory_get());
+		linphone_video_activation_policy_set_automatically_initiate(policy, FALSE);
+		linphone_video_activation_policy_set_automatically_accept(policy, TRUE);
+		linphone_core_set_video_activation_policy(caller->lc, policy);
+		linphone_core_set_video_activation_policy(callee->lc, policy);
+		linphone_video_activation_policy_unref(policy);
+		linphone_core_enable_video_capture(caller->lc, TRUE);
+		linphone_core_enable_video_capture(callee->lc, TRUE);
+		linphone_core_enable_video_display(caller->lc, TRUE);
+		linphone_core_enable_video_display(callee->lc, TRUE);
+		linphone_core_set_video_display_filter(caller->lc, "MSVoidSink");
+		linphone_core_set_video_display_filter(callee->lc, "MSVoidSink");
+		BC_ASSERT_EQUAL(linphone_core_set_video_device(caller->lc, liblinphone_tester_mire_id), 0, int, "%d");
+		BC_ASSERT_EQUAL(linphone_core_set_video_device(callee->lc, liblinphone_tester_mire_id), 0, int, "%d");
+	}
+
+	LinphoneCallParams *params = linphone_core_create_call_params(caller->lc, NULL);
+	linphone_call_params_enable_video(params, FALSE);
+	linphone_call_params_set_record_file(params, recording);
+	call = linphone_core_invite_address_with_params(caller->lc, destination, params);
+	linphone_call_params_unref(params);
+	if (!BC_ASSERT_PTR_NOT_NULL(call) ||
+	    !BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &callee->stat.number_of_LinphoneCallIncomingReceived, 1)))
+		goto cleanup;
+	incoming = linphone_core_get_current_call(callee->lc);
+	if (!BC_ASSERT_PTR_NOT_NULL(incoming)) goto cleanup;
+	params = linphone_core_create_call_params(callee->lc, incoming);
+	linphone_call_params_enable_video(params, FALSE);
+	linphone_call_accept_with_params(incoming, params);
+	linphone_call_params_unref(params);
+	if (!BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &caller->stat.number_of_LinphoneCallStreamsRunning, 1)) ||
+	    !BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &callee->stat.number_of_LinphoneCallStreamsRunning, 1)))
+		goto cleanup;
+
+	linphone_call_set_user_data(incoming, &callee->stat);
+	LinphoneCallCbs *callbacks = linphone_factory_create_call_cbs(linphone_factory_get());
+	linphone_call_cbs_set_remote_recording(callbacks, on_remote_recording);
+	linphone_call_add_callbacks(incoming, callbacks);
+	linphone_call_cbs_unref(callbacks);
+
+	int streams = caller->stat.number_of_LinphoneCallStreamsRunning;
+	linphone_call_start_recording(call);
+	if (record_aware) {
+		if (!BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &caller->stat.number_of_LinphoneCallStreamsRunning, streams + 1)) ||
+		    !BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &callee->stat.number_of_LinphoneRemoteRecordingEnabled, 1)))
+			goto cleanup;
+	}
+	if (!BC_ASSERT_TRUE(linphone_call_is_recording(call))) goto cleanup;
+	wait_for_until(caller->lc, callee->lc, &dummy, 1, 1500);
+
+	if (video_transition) {
+		/* MKV cannot append a video track to the already active audio-only recording.
+		 * The expected behavior is a non-destructive stop, including peer notification. */
+		streams = caller->stat.number_of_LinphoneCallStreamsRunning;
+		params = linphone_core_create_call_params(caller->lc, call);
+		linphone_call_params_enable_video(params, TRUE);
+		BC_ASSERT_EQUAL(linphone_call_update(call, params), 0, int, "%d");
+		linphone_call_params_unref(params);
+		if (!BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &caller->stat.number_of_LinphoneCallStreamsRunning, streams + 1)))
+			goto cleanup;
+		BC_ASSERT_TRUE(linphone_call_params_video_enabled(linphone_call_get_current_params(call)));
+		if (record_aware)
+			BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &callee->stat.number_of_LinphoneRemoteRecordingDisabled, 1));
+		wait_for_until(caller->lc, callee->lc, &dummy, 1, 700);
+		BC_ASSERT_FALSE(linphone_call_is_recording(call));
+		BC_ASSERT_FALSE(linphone_call_params_is_recording(linphone_call_get_remote_params(incoming)));
+		if (!BC_ASSERT_TRUE(stereo_qualification_digest(recording, &before, &before_size))) goto cleanup;
+		BC_ASSERT_GREATER_STRICT(before_size, (size_t)1024, size_t, "%zu");
+
+		streams = caller->stat.number_of_LinphoneCallStreamsRunning;
+		params = linphone_core_create_call_params(caller->lc, call);
+		linphone_call_params_enable_video(params, FALSE);
+		BC_ASSERT_EQUAL(linphone_call_update(call, params), 0, int, "%d");
+		linphone_call_params_unref(params);
+		if (!BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &caller->stat.number_of_LinphoneCallStreamsRunning, streams + 1)))
+			goto cleanup;
+		BC_ASSERT_FALSE(linphone_call_params_video_enabled(linphone_call_get_current_params(call)));
+		BC_ASSERT_FALSE(linphone_call_is_recording(call));
+	}
+
+	streams = caller->stat.number_of_LinphoneCallStreamsRunning;
+	int paused = caller->stat.number_of_LinphoneCallPaused;
+	BC_ASSERT_EQUAL(linphone_call_pause(call), 0, int, "%d");
+	if (!BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &caller->stat.number_of_LinphoneCallPaused, paused + 1))) goto cleanup;
+	BC_ASSERT_EQUAL(linphone_call_resume(call), 0, int, "%d");
+	if (!BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &caller->stat.number_of_LinphoneCallStreamsRunning, streams + 1)))
+		goto cleanup;
+	wait_for_until(caller->lc, callee->lc, &dummy, 1, 1500);
+	if (video_transition) {
+		BC_ASSERT_FALSE(linphone_call_is_recording(call));
+	} else {
+		BC_ASSERT_TRUE(linphone_call_is_recording(call));
+		linphone_call_stop_recording(call);
+		if (record_aware)
+			BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &callee->stat.number_of_LinphoneRemoteRecordingDisabled, 1));
+		wait_for_until(caller->lc, callee->lc, &dummy, 1, 300);
+		BC_ASSERT_FALSE(linphone_call_is_recording(call));
+		if (!BC_ASSERT_TRUE(stereo_qualification_digest(recording, &before, &before_size))) goto cleanup;
+		BC_ASSERT_GREATER_STRICT(before_size, (size_t)32000, size_t, "%zu");
+		FILE *wav = fopen(recording, "rb");
+		if (BC_ASSERT_PTR_NOT_NULL(wav)) {
+			unsigned char header[44];
+			if (BC_ASSERT_EQUAL(fread(header, 1, sizeof(header), wav), sizeof(header), size_t, "%zu")) {
+				BC_ASSERT_TRUE(memcmp(header, "RIFF", 4) == 0);
+				BC_ASSERT_TRUE(memcmp(header + 8, "WAVE", 4) == 0);
+				BC_ASSERT_EQUAL(header[22], 2, int, "%d");
+				BC_ASSERT_EQUAL(header[23], 0, int, "%d");
+			}
+			fclose(wav);
+		}
+	}
+	wait_for_until(caller->lc, callee->lc, &dummy, 1, 500);
+	if (BC_ASSERT_TRUE(stereo_qualification_digest(recording, &after, &after_size))) {
+		BC_ASSERT_TRUE(before == after);
+		BC_ASSERT_EQUAL(before_size, after_size, size_t, "%zu");
+	}
+	end_call(caller, callee);
+	if (BC_ASSERT_TRUE(stereo_qualification_digest(recording, &after, &after_size)))
+		BC_ASSERT_TRUE(before == after);
+
+cleanup:
+	linphone_core_terminate_all_calls(caller->lc);
+	linphone_core_manager_destroy(callee);
+	linphone_core_manager_destroy(caller);
+	linphone_address_unref(destination);
+	/* Preserve the output as CI evidence, including on failure. */
+	bctbx_free(recording);
+	bctbx_free(source);
+}
+
+static void stereo_qualification_hold_resume(void) {
+	stereo_qualification_local_call(FALSE, FALSE);
+}
+
+static void stereo_qualification_hold_resume_aware(void) {
+	stereo_qualification_local_call(TRUE, FALSE);
+}
+
+static void stereo_qualification_video_transition(void) {
+	stereo_qualification_local_call(TRUE, TRUE);
+}
+
 static void call_without_automatic_180_ringing(void) {
 	LinphoneCoreManager *marie = linphone_core_manager_new("marie_rc");
 	LinphoneCoreManager *pauline =
@@ -9331,6 +9530,9 @@ static test_t call2_tests[] = {
     TEST_NO_TAG("Async core stop", async_core_stop_after_call),
     TEST_NO_TAG("Call AVPF mismatch", call_avpf_mismatch),
     TEST_NO_TAG("Call recording without record-aware", call_recording_without_record_aware),
+    TEST_NO_TAG("Separate recording local SIP hold resume", stereo_qualification_hold_resume),
+    TEST_NO_TAG("Separate recording record-aware SIP hold resume", stereo_qualification_hold_resume_aware),
+    TEST_NO_TAG("Separate recording SIP video transition failure", stereo_qualification_video_transition),
     TEST_NO_TAG("Call recording with record-aware", call_recording_with_record_aware),
     TEST_NO_TAG("Call recording with record-aware both recording", call_recording_with_record_aware_both_recording),
     TEST_NO_TAG("Call without automatic 180 ringing", call_without_automatic_180_ringing),
