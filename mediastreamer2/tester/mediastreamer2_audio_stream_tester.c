@@ -1986,7 +1986,7 @@ static void mixed_recording_channels_extended(const char *extension, MSFilterId 
 	char *local_name = ms_tester_get_random_filename("recording-local-", ".wav");
 	char *remote_name = ms_tester_get_random_filename("recording-remote-", ".wav");
 	char *record_name = qualification_av_timing ? bctbx_strdup(strcasecmp(video_codec, "h264") == 0 ?
-	                                                    "qualification-av-h264.mkv" : "qualification-av-vp8.mkv") :
+	                                                    "qualification-av-h264.mkv" : (separate ? "qualification-av-vp8.mkv" : "qualification-av-vp8-mono.mkv")) :
 	                                                    ms_tester_get_random_filename("recording-channels-", extension);
 	char *local_file = bc_tester_file(local_name);
 	char *remote_file = bc_tester_file(remote_name);
@@ -2079,6 +2079,7 @@ static void mixed_recording_channels_extended(const char *extension, MSFilterId 
 		if (video_linked && !use_rtcp_feedback && !no_video_packets) video_stream_send_vfu(remote_video);
 		if (video_linked && use_rtcp_feedback) {
 			int fir_before = remote_video->ms_video_stat.counter_rcvd_fir;
+			if (qualification_av_timing) ms_message("AV timing: segment %d started, FIR before=%d", i + 1, fir_before);
 			/* Iterate both video sessions so the actual RTCP FIR reaches the encoder. */
 			for (int tick = 0; tick < (qualification_av_timing ? 1500 : (delayed_keyframe ? 600 : 350)); ++tick) {
 				if (delayed_keyframe && tick == 150) {
@@ -2092,6 +2093,7 @@ static void mixed_recording_channels_extended(const char *extension, MSFilterId 
 				ms_usleep(10000);
 			}
 			BC_ASSERT_GREATER_STRICT(remote_video->ms_video_stat.counter_rcvd_fir, fir_before, int, "%d");
+			if (qualification_av_timing) ms_message("AV timing: segment %d ended, FIR after=%d", i + 1, remote_video->ms_video_stat.counter_rcvd_fir);
 		} else
 #endif
 		wait_for_until(&local->ms, &remote->ms, &dummy, 1, with_video ? 2300 : 1300);
@@ -2147,7 +2149,7 @@ static void mixed_recording_channels_extended(const char *extension, MSFilterId 
 	if (!with_video && separate && player_id != MS_FILE_PLAYER_ID) {
 		check_late_recording_format(local, remote, player_id == MS_SMFF_PLAYER_ID);
 	}
-	if (!separate && player_id != MS_FILE_PLAYER_ID) {
+	if (!separate && player_id != MS_FILE_PLAYER_ID && !qualification_av_timing) {
 		uint64_t before = 0, after = 0;
 		audio_stream_stop(local);
 		local = NULL;
@@ -2213,6 +2215,12 @@ static void separate_recording_delayed_h264(void) {
 static void separate_recording_av_timing_vp8(void) {
 	qualification_av_timing = TRUE;
 	mixed_recording_channels_extended(".mkv", MS_MKV_PLAYER_ID, TRUE, TRUE, FALSE, TRUE, FALSE, TRUE, "vp8", FALSE);
+	qualification_av_timing = FALSE;
+}
+
+static void mono_recording_av_timing_vp8(void) {
+	qualification_av_timing = TRUE;
+	mixed_recording_channels_extended(".mkv", MS_MKV_PLAYER_ID, FALSE, TRUE, FALSE, TRUE, FALSE, TRUE, "vp8", FALSE);
 	qualification_av_timing = FALSE;
 }
 
@@ -2426,6 +2434,7 @@ static test_t tests[] = {
 #ifdef VIDEO_ENABLED
     TEST_NO_TAG("Separate H264 MKV recording with Opus RTP", separate_recording_h264_mkv),
     TEST_NO_TAG("Separate MKV VP8 AV timing", separate_recording_av_timing_vp8),
+    TEST_NO_TAG("Mono MKV VP8 AV timing", mono_recording_av_timing_vp8),
     TEST_NO_TAG("Separate MKV H264 AV timing", separate_recording_av_timing_h264),
     TEST_NO_TAG("Separate MKV delayed VP8 keyframe", separate_recording_delayed_vp8),
     TEST_NO_TAG("Separate MKV delayed H264 keyframe", separate_recording_delayed_h264),
