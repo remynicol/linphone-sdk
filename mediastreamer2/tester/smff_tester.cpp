@@ -423,8 +423,8 @@ static void smff_video_segment_gate(bool h265) {
 		};
 		vector<uint8_t> expected = h265 ? vector<uint8_t>{32, 33, 34, 19, 1} : vector<uint8_t>{7, 8, 5, 1};
 		for (int segment = 0; segment < 2; ++segment) {
-			if (!BC_ASSERT_EQUAL(ms_filter_call_method(recorder, MS_RECORDER_OPEN, (void *)name.c_str()), 0, int, "%d")) break;
-			if (!BC_ASSERT_EQUAL(ms_filter_call_method_noarg(recorder, MS_RECORDER_START), 0, int, "%d")) {
+			if (!BC_ASSERT_TRUE(ms_filter_call_method(recorder, MS_RECORDER_OPEN, (void *)name.c_str()) == 0)) break;
+			if (!BC_ASSERT_TRUE(ms_filter_call_method_noarg(recorder, MS_RECORDER_START) == 0)) {
 				ms_filter_call_method_noarg(recorder, MS_RECORDER_CLOSE);
 				break;
 			}
@@ -444,7 +444,7 @@ static void smff_video_segment_gate(bool h265) {
 			}
 			BC_ASSERT_EQUAL(ms_filter_call_method_noarg(recorder, MS_RECORDER_CLOSE), 0, int, "%d");
 			SMFF::FileReader reader;
-			if (BC_ASSERT_EQUAL(reader.open(name), 0, int, "%d")) {
+			if (BC_ASSERT_TRUE(reader.open(name) == 0)) {
 				auto video = reader.getMainTrack(TrackInterface::MediaType::Video);
 				if (BC_ASSERT_TRUE(video.has_value())) {
 					auto &track = dynamic_cast<SMFF::TrackReader &>(video.value().get());
