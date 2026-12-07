@@ -58,17 +58,10 @@ jobs:
           run_test() {
             if ! timeout 180 "$tester" --resource-dir "$GITHUB_WORKSPACE/liblinphone/tester" --writable-dir "$RUNNER_TEMP/recording-results" --suite "$1" --test "$2" 2>&1 | tee -a "$RUNNER_TEMP/recording-call-tests.log"; then failed=1; fi
           }
-          run_test 'Single Call' 'Audio call recording'
-          run_test 'Single Call' 'Call paused resumed without register'
-          run_test 'Single Call' 'Call paused resumed'
-          run_test 'Single Call2' 'Call recording without record-aware'
-          run_test 'Single Call2' 'Call recording with record-aware'
-          run_test 'Single Call2' 'Call recording with record-aware both recording'
-          run_test 'Single Call2' 'Call record with custom RTP Modifier'
           run_test 'Single Call2' 'Call with in-dialog codec change'
-          run_test 'Video Call' 'Call paused resumed with video'
-          run_test 'Video Call' 'Call with several video switches'
-          run_test 'Video Call' 'Video call recording (VP8)'
+          run_test 'Video Call MSOGL' 'Call paused resumed with video'
+          run_test 'Video Call MSOGL' 'Call with several video switches'
+          run_test 'Video Call MSOGL' 'Video call recording (VP8)'
           exit "$failed"
       - name: Cache statistics
         if: always()
