@@ -27,6 +27,7 @@
 #include "../av1/obu/obu-key-frame-indicator.h"
 #include "../av1/obu/obu-unpacker.h"
 #include "../h26x/h264-nal-unpacker.h"
+#include "../h26x/h264-utils.h"
 #include "../h26x/h265-nal-unpacker.h"
 #include "../voip/vp8rtpfmt.h"
 
@@ -49,6 +50,8 @@ public:
 		bool isKeyFrame = false;
 	};
 	virtual ~Unpacker() = default;
+	virtual void onStart() {
+	}
 	virtual Status unpack(mblk_t *im, MSQueue *output) = 0;
 };
 
@@ -97,6 +100,87 @@ public:
 
 private:
 	_unpackerImplT mImpl;
+};
+
+/* NalUnpacker::Status does not identify H264 IDR pictures. Inspect the
+ * depacketized NAL units instead, retaining parameter sets that may arrive
+ * in separate access units before the first IDR of a recording segment. */
+class H264Unpacker : public Unpacker {
+public:
+	void onStart() override {
+		mImpl.reset();
+		mSps.clear();
+		mPps.clear();
+		mStarted = false;
+	}
+
+	Status unpack(mblk_t *im, MSQueue *output) override {
+		auto ret = mImpl.unpack(im, output);
+		Status status{ret.frameAvailable, ret.frameCorrupted, false};
+		if (!status.frameAvailable || status.frameCorrupted || mStarted) return status;
+
+		bool hasIdr = false;
+		uint32_t idrTimestamp = 0;
+		for (mblk_t *nal = qbegin(&output->q); !qend(&output->q, nal); nal = qnext(&output->q, nal)) {
+			msgpullup(nal, -1);
+			size_t size = msgdsize(nal);
+			if (size == 0) continue;
+			auto type = ms_h264_nalu_get_type(nal);
+			if (type == MSH264NaluTypeSPS && size >= 5 && size <= UINT16_MAX) {
+				unsigned id = ms_h264_sps_get_id(nal);
+				if (id < 32) mSps[id].assign(nal->b_rptr, nal->b_wptr);
+			} else if (type == MSH264NaluTypePPS && size >= 2 && size <= UINT16_MAX) {
+				unsigned id = ms_h264_pps_get_id(nal);
+				if (id < 256) mPps[id].assign(nal->b_rptr, nal->b_wptr);
+			} else if (type == MSH264NaluTypeIDR && !hasIdr) {
+				hasIdr = true;
+				idrTimestamp = mblk_get_timestamp_info(nal);
+			}
+		}
+		if (!hasIdr || mSps.empty() || mPps.empty()) return status;
+
+		/* Start with the parameter sets followed by the IDR access unit.
+		 * Do not replay a preceding inter picture or duplicate in-band
+		 * parameter sets. Use the IDR timestamp for the cached sets. */
+		MSQueue frame;
+		ms_queue_init(&frame);
+		while (mblk_t *nal = ms_queue_get(output)) {
+			if (msgdsize(nal) == 0 || mblk_get_timestamp_info(nal) != idrTimestamp) {
+				freemsg(nal);
+				continue;
+			}
+			auto type = ms_h264_nalu_get_type(nal);
+			if (type == MSH264NaluTypeSPS || type == MSH264NaluTypePPS ||
+			    (type >= 1 && type <= 4)) {
+				freemsg(nal);
+			} else ms_queue_put(&frame, nal);
+		}
+		appendParameterSets(output, mSps, idrTimestamp);
+		appendParameterSets(output, mPps, idrTimestamp);
+		while (mblk_t *nal = ms_queue_get(&frame)) ms_queue_put(output, nal);
+		status.isKeyFrame = mStarted = true;
+		mSps.clear();
+		mPps.clear();
+		return status;
+	}
+
+private:
+	using ParameterSets = std::map<unsigned, std::vector<uint8_t>>;
+
+	static void appendParameterSets(MSQueue *output, const ParameterSets &sets, uint32_t timestamp) {
+		for (const auto &entry : sets) {
+			const auto &bytes = entry.second;
+			mblk_t *nal = allocb(bytes.size(), 0);
+			memcpy(nal->b_wptr, bytes.data(), bytes.size());
+			nal->b_wptr += bytes.size();
+			mblk_set_timestamp_info(nal, timestamp);
+			ms_queue_put(output, nal);
+		}
+	}
+
+	H264NalUnpacker mImpl;
+	ParameterSets mSps, mPps;
+	bool mStarted = false;
 };
 
 class VP8Unpacker : public Unpacker {
@@ -157,7 +241,7 @@ private:
 #ifdef AV1_ENABLED
 	    {"av1", UnpackerBuilder<AV1Unpacker>()},
 #endif
-	    {"h264", UnpackerBuilder<H26xUnpacker<H264NalUnpacker>>()},
+	    {"h264", UnpackerBuilder<H264Unpacker>()},
 	    {"h265", UnpackerBuilder<H26xUnpacker<H265NalUnpacker>>()},
 	    {"vp8", UnpackerBuilder<VP8Unpacker>()}
 #endif
@@ -220,6 +304,7 @@ struct SMFFRecorder {
 	void onStart() {
 		for (auto &ictx : mInputCtxs) {
 			ictx.gotKeyFrame = false;
+			if (ictx.unpacker) ictx.unpacker->onStart();
 		}
 	}
 };
