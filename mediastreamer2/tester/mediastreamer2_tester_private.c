@@ -18,6 +18,7 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stdlib.h>
 #include "mediastreamer2_tester_private.h"
 #include <bctoolbox/tester.h>
 
@@ -62,7 +63,9 @@ int base_port = 1024;
 MSFactory *ms_tester_factory_new(void) {
 	MSFactory *factory = ms_factory_new();
 
-	if (ms_tester_plugin_location != NULL) ms_factory_set_plugins_dir(factory, ms_tester_plugin_location);
+	const char *qualification_plugins = getenv("MS2_QUALIFICATION_PLUGINS");
+	if (qualification_plugins && *qualification_plugins) ms_factory_set_plugins_dir(factory, qualification_plugins);
+	else if (ms_tester_plugin_location != NULL) ms_factory_set_plugins_dir(factory, ms_tester_plugin_location);
 
 	ms_factory_init_voip(factory);
 	ms_factory_init_plugins(factory);
