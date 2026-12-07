@@ -1698,6 +1698,10 @@ static void voice_activity_detection(void) {
 
 /* Generate deterministic, different mono sources without requiring a sound card. */
 static bool_t qualification_smff_diagnostic = FALSE;
+static bool_t qualification_resolution_change = FALSE;
+#ifdef VIDEO_ENABLED
+static MSVideoSize qualification_live_sizes[2];
+#endif
 
 static bool_t write_recording_test_tone(const char *path, int frequency) {
 	const int sample_rate = 8000, frames = 8000 * 16;
@@ -1759,6 +1763,9 @@ static void check_recording_channels(const char *path, MSFilterId player_id, boo
 	MSFilter *decoder = NULL;
 	MSFilter *video_decoder = NULL, *video_sink = NULL;
 	unsigned decoded_video_frames = 0, decoded_after_boundary = 0;
+#ifdef VIDEO_ENABLED
+	unsigned first_size_frames = 0, second_size_frames = 0;
+#endif
 	MSFilter *sink = ms_factory_create_filter(_factory, MS_VOID_SINK_ID);
 	MSTicker ticker = {0};
 	MSPinFormat audio_format = {0};
@@ -1823,6 +1830,16 @@ static void check_recording_channels(const char *path, MSFilterId player_id, boo
 			ms_filter_process(video_decoder);
 			while ((block = ms_queue_get(video_sink->inputs[0])) != NULL) {
 				++decoded_video_frames;
+#ifdef VIDEO_ENABLED
+				if (qualification_resolution_change) {
+					MSPicture picture;
+					if (ms_yuv_buf_init_from_mblk(&picture, block) == 0) {
+						MSVideoSize size = {picture.w, picture.h};
+						if ((segment_boundary == 0 || ticker.time < (uint64_t)segment_boundary) && ms_video_size_equal(size, qualification_live_sizes[0])) ++first_size_frames;
+						if (segment_boundary > 0 && ticker.time > (uint64_t)segment_boundary + 500 && ms_video_size_equal(size, qualification_live_sizes[1])) ++second_size_frames;
+					}
+				}
+#endif
 				if (segment_boundary > 0 && ticker.time > (uint64_t)segment_boundary + 500) ++decoded_after_boundary;
 				freemsg(block);
 			}
@@ -1836,6 +1853,13 @@ static void check_recording_channels(const char *path, MSFilterId player_id, boo
 		/* The WAV player's asynchronous reader must get CPU time. */
 		if (!compressed) ms_usleep(10000);
 	}
+	#ifdef VIDEO_ENABLED
+	if (qualification_resolution_change && with_video) {
+		ms_message("H264 resolution qualification: decoded first-size=%u second-size=%u boundary=%d", first_size_frames, second_size_frames, segment_boundary);
+		BC_ASSERT_GREATER_STRICT(first_size_frames, 0u, unsigned, "%u");
+		if (segment_boundary > 0) BC_ASSERT_GREATER_STRICT(second_size_frames, 0u, unsigned, "%u");
+	}
+#endif
 	if (with_video) {
 		ms_message("Recorded video qualification: %s decoded=%u after_boundary=%u boundary_ms=%d duration_ms=%d", path, decoded_video_frames, decoded_after_boundary, segment_boundary, duration);
 		BC_ASSERT_GREATER_STRICT(decoded_video_frames, 0u, unsigned, "%u");
@@ -2051,6 +2075,11 @@ static void mixed_recording_channels_extended(const char *extension, MSFilterId 
 		remote_video = video_stream_new2(_factory, "127.0.0.1", base_port + 11, base_port + 12);
 		video_stream_set_display_filter_name(local_video, "MSVoidSink");
 		video_stream_set_display_filter_name(remote_video, "MSVoidSink");
+		if (qualification_resolution_change) {
+			MSVideoSize size = {320, 240};
+			video_stream_set_sent_video_size(remote_video, size);
+			video_stream_set_sent_video_size_max(remote_video, size);
+		}
 		if (!BC_ASSERT_TRUE(video_stream_start(local_video, profile, "127.0.0.1", base_port + 11,
 		                                       "127.0.0.1", base_port + 12, video_payload, 50, camera) == 0)) goto cleanup;
 		/* For the missing-key-frame scenario the peer sends no video packets. */
@@ -2115,6 +2144,14 @@ static void mixed_recording_channels_extended(const char *extension, MSFilterId 
 			break;
 		}
 #endif
+#ifdef VIDEO_ENABLED
+		if (qualification_resolution_change) {
+			qualification_live_sizes[i] = video_stream_get_received_video_size(local_video);
+			ms_message("H264 live segment %d received size %dx%d", i + 1, qualification_live_sizes[i].width, qualification_live_sizes[i].height);
+			BC_ASSERT_TRUE(qualification_live_sizes[i].width > 0 && qualification_live_sizes[i].height > 0);
+			if (i == 1) BC_ASSERT_FALSE(ms_video_size_equal(qualification_live_sizes[0], qualification_live_sizes[1]));
+		}
+#endif
 		BC_ASSERT_EQUAL(audio_stream_mixed_record_stop(local), 0, int, "%d");
 #ifdef VIDEO_ENABLED
 		if (qualification_smff_diagnostic && i == 0) {
@@ -2137,7 +2174,7 @@ static void mixed_recording_channels_extended(const char *extension, MSFilterId 
 			check_recording_channels(record_file, player_id, separate, TRUE, video_codec, 0);
 			ms_message("SMFF H264 diagnostic: first segment check complete; appending second segment");
 		}
-		if ((delayed_keyframe || qualification_smff_diagnostic) && i == 0) {
+		if ((delayed_keyframe || qualification_smff_diagnostic || qualification_resolution_change) && i == 0) {
 			/* Decode the first segment independently, then record its duration before appending. */
 			check_recording_channels(record_file, player_id, separate, TRUE, video_codec, 0);
 			MSFilter *player = ms_factory_create_filter(_factory, player_id);
@@ -2148,6 +2185,13 @@ static void mixed_recording_channels_extended(const char *extension, MSFilterId 
 			}
 			ms_filter_destroy(player);
 			if (!BC_ASSERT_GREATER_STRICT(segment_boundary, 2000, int, "%d")) goto cleanup;
+			if (qualification_resolution_change) {
+				MSVideoSize size = {176, 144};
+				video_stream_set_sent_video_size(remote_video, size);
+				video_stream_set_sent_video_size_max(remote_video, size);
+				video_stream_update_video_params(remote_video);
+				video_stream_send_vfu(remote_video);
+			}
 		}
 		if (no_video_packets) {
 			uint64_t before = 0, after = 0;
@@ -2162,7 +2206,7 @@ static void mixed_recording_channels_extended(const char *extension, MSFilterId 
 		wait_for_until(&local->ms, &remote->ms, &dummy, 1, 300);
 	}
 #ifdef VIDEO_ENABLED
-	if (separate && with_video && !add_video_during_recording && !no_video_packets && !delayed_keyframe && !qualification_smff_diagnostic) {
+	if (separate && with_video && !add_video_during_recording && !no_video_packets && !delayed_keyframe && !qualification_smff_diagnostic && !qualification_resolution_change) {
 		check_incompatible_video_append(local, local_video, record_file);
 		check_live_video_format_change(local, remote, local_video, remote_video, record_file);
 	}
@@ -2244,6 +2288,17 @@ static void smff_h264_diagnostic_mono_pcmu(void) { smff_h264_diagnostic(FALSE, F
 static void smff_h264_diagnostic_mono_opus(void) { smff_h264_diagnostic(FALSE, TRUE); }
 static void smff_h264_diagnostic_stereo_pcmu(void) { smff_h264_diagnostic(TRUE, FALSE); }
 static void smff_h264_diagnostic_stereo_opus(void) { smff_h264_diagnostic(TRUE, TRUE); }
+
+static void h264_mkv_resolution_change(void) {
+	qualification_resolution_change = TRUE;
+	mixed_recording_channels_extended(".mkv", MS_MKV_PLAYER_ID, TRUE, TRUE, FALSE, TRUE, FALSE, TRUE, "h264", FALSE);
+	qualification_resolution_change = FALSE;
+}
+static void h264_smff_resolution_change(void) {
+	qualification_resolution_change = TRUE;
+	mixed_recording_channels_extended(".smff", MS_SMFF_PLAYER_ID, TRUE, TRUE, FALSE, TRUE, FALSE, TRUE, "h264", FALSE);
+	qualification_resolution_change = FALSE;
+}
 
 static void separate_recording_h264_smff(void) {
 	mixed_recording_channels_extended(".smff", MS_SMFF_PLAYER_ID, TRUE, TRUE, FALSE, TRUE, FALSE, TRUE, "h264", FALSE);
@@ -2451,6 +2506,8 @@ static test_t tests[] = {
     TEST_NO_TAG("Separate MKV delayed VP8 keyframe", separate_recording_delayed_vp8),
     TEST_NO_TAG("Separate MKV delayed H264 keyframe", separate_recording_delayed_h264),
     TEST_NO_TAG("Separate H264 SMFF recording with Opus RTP", separate_recording_h264_smff),
+    TEST_NO_TAG("H264 MKV resolution change across append", h264_mkv_resolution_change),
+    TEST_NO_TAG("H264 SMFF resolution change across append", h264_smff_resolution_change),
     TEST_NO_TAG("Diagnostic H264 SMFF mono PCMU", smff_h264_diagnostic_mono_pcmu),
     TEST_NO_TAG("Diagnostic H264 SMFF mono Opus", smff_h264_diagnostic_mono_opus),
     TEST_NO_TAG("Diagnostic H264 SMFF stereo PCMU", smff_h264_diagnostic_stereo_pcmu),
