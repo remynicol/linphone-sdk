@@ -390,7 +390,103 @@ static void compressed_metadata_boundary(void) {
 	}
 }
 
-static test_t tests[] = {TEST_NO_TAG("Compressed metadata boundary", compressed_metadata_boundary),
+#ifdef VIDEO_ENABLED
+/* Synthetic NAL units test recorder gating and parameter-set retention, not
+ * bitstream decoding. No external H264/H265 codec plugin is needed. */
+static void smff_video_segment_gate(bool h265) {
+	const string name = testerRandomFileName("video-gate-", ".smff");
+	MSFactory *factory = ms_tester_factory_new();
+	MSFilter *source = ms_factory_create_filter(factory, MS_FILE_PLAYER_ID);
+	MSFilter *recorder = ms_factory_create_filter(factory, MS_SMFF_RECORDER_ID);
+	MSTicker ticker{};
+	ticker.interval = 10;
+	if (BC_ASSERT_PTR_NOT_NULL(source) && BC_ASSERT_PTR_NOT_NULL(recorder)) {
+		MSPinFormat fmt{};
+		MSVideoSize size{352, 288};
+		fmt.pin = 0;
+		fmt.fmt = ms_factory_get_video_format(factory, h265 ? "H265" : "H264", size, 15.f, nullptr);
+		BC_ASSERT_EQUAL(ms_filter_call_method(recorder, MS_FILTER_SET_INPUT_FMT, &fmt), 0, int, "%d");
+		ms_filter_link(source, 0, recorder, 0);
+		ms_filter_preprocess(recorder, &ticker);
+		uint16_t seq = 0;
+		uint32_t timestamp = 0;
+		auto send = [&](const vector<uint8_t> &bytes) {
+			mblk_t *m = allocb(bytes.size(), 0);
+			memcpy(m->b_wptr, bytes.data(), bytes.size());
+			m->b_wptr += bytes.size();
+			mblk_set_timestamp_info(m, timestamp += 3000);
+			mblk_set_cseq(m, seq++);
+			mblk_set_marker_info(m, TRUE);
+			ms_queue_put(recorder->inputs[0], m);
+			ticker.time += ticker.interval;
+			ms_filter_process(recorder);
+		};
+		vector<uint8_t> expected = h265 ? vector<uint8_t>{32, 33, 34, 19, 1} : vector<uint8_t>{7, 8, 5, 1};
+		for (int segment = 0; segment < 2; ++segment) {
+			if (!BC_ASSERT_EQUAL(ms_filter_call_method(recorder, MS_RECORDER_OPEN, (void *)name.c_str()), 0, int, "%d")) break;
+			if (!BC_ASSERT_EQUAL(ms_filter_call_method_noarg(recorder, MS_RECORDER_START), 0, int, "%d")) {
+				ms_filter_call_method_noarg(recorder, MS_RECORDER_CLOSE);
+				break;
+			}
+			if (h265) {
+				send({2, 1, 0x80});  // inter picture before random-access point
+				send({64, 1, 0x80}); // VPS
+				send({66, 1, 0x80}); // SPS
+				send({68, 1, 0x80}); // PPS
+				send({38, 1, 0x80}); // IDR_W_RADL
+				send({2, 1, 0x81});
+			} else {
+				send({0x41, 0x80});
+				send({0x67, 0x42, 0, 0x1e, 0x80}); // SPS ID 0
+				send({0x68, 0xc0}); // PPS ID 0
+				send({0x65, 0x80});
+				send({0x41, 0x81});
+			}
+			BC_ASSERT_EQUAL(ms_filter_call_method_noarg(recorder, MS_RECORDER_CLOSE), 0, int, "%d");
+			SMFF::FileReader reader;
+			if (BC_ASSERT_EQUAL(reader.open(name), 0, int, "%d")) {
+				auto video = reader.getMainTrack(TrackInterface::MediaType::Video);
+				if (BC_ASSERT_TRUE(video.has_value())) {
+					auto &track = dynamic_cast<SMFF::TrackReader &>(video.value().get());
+					vector<uint8_t> types;
+					for (size_t i = 0; i < track.getNumRecords(); ++i) {
+						RecordInterface rec{};
+						rec.timestamp = UINT32_MAX;
+						if (!BC_ASSERT_TRUE(track.read(rec))) break;
+						vector<uint8_t> bytes(rec.size);
+						rec.data.outputBuffer = bytes.data();
+						if (!BC_ASSERT_TRUE(track.read(rec)) || bytes.empty()) break;
+						types.push_back(h265 ? ((bytes[0] >> 1) & 63) : (bytes[0] & 31));
+						track.next();
+					}
+					vector<uint8_t> all;
+					for (int i = 0; i <= segment; ++i) all.insert(all.end(), expected.begin(), expected.end());
+					ms_message("SMFF %s synthetic gate segment %d: stored %zu NAL units, expected %zu",
+					           h265 ? "H265" : "H264", segment + 1, types.size(), all.size());
+					BC_ASSERT_EQUAL(types.size(), all.size(), size_t, "%zu");
+					BC_ASSERT_TRUE(types == all);
+				}
+			}
+			reader.close();
+		}
+		ms_filter_postprocess(recorder);
+		ms_filter_unlink(source, 0, recorder, 0);
+	}
+	if (source) ms_filter_destroy(source);
+	if (recorder) ms_filter_destroy(recorder);
+	ms_factory_destroy(factory);
+	remove(name.c_str());
+}
+static void h264_smff_segment_gate(void) { smff_video_segment_gate(false); }
+static void h265_smff_segment_gate(void) { smff_video_segment_gate(true); }
+#endif
+
+static test_t tests[] = {
+#ifdef VIDEO_ENABLED
+                         TEST_NO_TAG("H264 synthetic segment gate", h264_smff_segment_gate),
+                         TEST_NO_TAG("H265 synthetic segment gate", h265_smff_segment_gate),
+#endif
+                         TEST_NO_TAG("Compressed metadata boundary", compressed_metadata_boundary),
                          TEST_NO_TAG("Write and read", write_and_read),
                          TEST_NO_TAG("With 2 synchronized tracks.", two_synchronized_tracks),
                          TEST_NO_TAG("Write, append, and read", write_append_and_read),
