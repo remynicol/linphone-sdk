@@ -27,6 +27,7 @@
 #include "mediastreamer2/msfileplayer.h"
 #include "mediastreamer2/msfilerec.h"
 #include "mediastreamer2/msitc.h"
+#include "mediastreamer2/msmire.h"
 #include "mediastreamer2/msrtp.h"
 #include "mediastreamer2/mstonedetector.h"
 #include "mediastreamer2/msutils.h"
@@ -2524,7 +2525,98 @@ static void separate_recording_long_two_segments(void) { separate_recording_long
 static void separate_recording_fast_rtp_clock(void) { separate_recording_long_two_segments_with_drift(5000); }
 static void separate_recording_slow_rtp_clock(void) { separate_recording_long_two_segments_with_drift(-5000); }
 
+
+#ifdef VIDEO_ENABLED
+static void av_sync_wait(AudioStream *local, AudioStream *remote, VideoStream *lv, VideoStream *rv,
+                         uint64_t deadline) {
+	while (bctbx_get_cur_time_ms() < deadline) {
+		audio_stream_iterate(local);
+		audio_stream_iterate(remote);
+		video_stream_iterate(lv);
+		video_stream_iterate(rv);
+		ms_usleep(10000);
+	}
+}
+
+static void av_sync_h264_mkv(void) {
+	AudioStream *local = NULL, *remote = NULL;
+	VideoStream *lv = NULL, *rv = NULL;
+	RtpProfile *profile = NULL;
+	MSMireControl dark = {{20,20,128,128,128,128}}, bright = {{230,230,128,128,128,128}};
+	MSWebCam *camera = mediastreamer2_tester_get_mire(_factory);
+	char *beep = bc_tester_file("qualification-av-beep.wav");
+	char *silence = bc_tester_file("qualification-av-silence.wav");
+	char *tone = bc_tester_file("qualification-av-left.wav");
+	char *record = bc_tester_file("qualification-av-sync.mkv");
+	bool_t linked = FALSE;
+	int no_loop = -1;
+	unlink(record);
+	if (!BC_ASSERT_PTR_NOT_NULL(camera) || !BC_ASSERT_TRUE(ms_factory_codec_supported(_factory, "h264")) ||
+	    !BC_ASSERT_TRUE(ms_factory_codec_supported(_factory, "opus")) ||
+	    !write_recording_test_tone(tone, 400)) goto cleanup;
+	profile = rtp_profile_new("AV sync qualification");
+	rtp_profile_set_payload(profile, 0, &payload_type_pcmu8000);
+	rtp_profile_set_payload(profile, H264_PAYLOAD_TYPE, payload_type_clone(&payload_type_h264));
+	local = audio_stream_new2(_factory, "127.0.0.1", MARIELLE_RTP_PORT, MARIELLE_RTCP_PORT);
+	remote = audio_stream_new2(_factory, "127.0.0.1", MARGAUX_RTP_PORT, MARGAUX_RTCP_PORT);
+	audio_stream_set_features(local, AUDIO_STREAM_FEATURE_MIXED_RECORDING);
+	audio_stream_set_features(remote, 0);
+	if (!BC_ASSERT_EQUAL(audio_stream_enable_separate_recording_channels(local, TRUE), 0, int, "%d") ||
+	    !BC_ASSERT_EQUAL(audio_stream_set_mixed_record_file(local, record), 0, int, "%d") ||
+	    !BC_ASSERT_EQUAL(audio_stream_start_with_files(remote, profile, "127.0.0.1", MARIELLE_RTP_PORT,
+	                     MARIELLE_RTCP_PORT, 0, 50, silence, NULL), 0, int, "%d") ||
+	    !BC_ASSERT_EQUAL(audio_stream_start_with_files(local, profile, "127.0.0.1", MARGAUX_RTP_PORT,
+	                     MARGAUX_RTCP_PORT, 0, 50, tone, NULL), 0, int, "%d")) goto cleanup;
+	lv = video_stream_new2(_factory, "127.0.0.1", base_port + 9, base_port + 10);
+	rv = video_stream_new2(_factory, "127.0.0.1", base_port + 11, base_port + 12);
+	video_stream_set_display_filter_name(lv, "MSVoidSink");
+	video_stream_set_display_filter_name(rv, "MSVoidSink");
+	if (!BC_ASSERT_EQUAL(video_stream_start(lv, profile, "127.0.0.1", base_port + 11, "127.0.0.1",
+	                     base_port + 12, H264_PAYLOAD_TYPE, 50, camera), 0, int, "%d") ||
+	    !BC_ASSERT_EQUAL(video_stream_start(rv, profile, "127.0.0.1", base_port + 9, "127.0.0.1",
+	                     base_port + 10, H264_PAYLOAD_TYPE, 50, camera), 0, int, "%d")) goto cleanup;
+	audio_stream_link_video(local, lv);
+	linked = TRUE;
+	if (!BC_ASSERT_EQUAL(ms_filter_call_method(rv->source, MS_MIRE_SET_COLOR, &dark), 0, int, "%d")) goto cleanup;
+	av_sync_wait(local, remote, lv, rv, bctbx_get_cur_time_ms() + 1000);
+	for (int segment = 0; segment < 2; ++segment) {
+		if (!BC_ASSERT_EQUAL(audio_stream_mixed_record_start(local), 0, int, "%d")) goto cleanup;
+		video_stream_send_vfu(rv);
+		uint64_t begin = bctbx_get_cur_time_ms();
+		for (int marker = 0; marker < 4; ++marker) {
+			av_sync_wait(local, remote, lv, rv, begin + 2000 + marker * 6000);
+			MSFilter *player = remote->soundread;
+			if (!BC_ASSERT_PTR_NOT_NULL(player)) goto cleanup;
+			ms_filter_call_method_noarg(player, MS_FILE_PLAYER_CLOSE);
+			if (!BC_ASSERT_EQUAL(ms_filter_call_method(player, MS_FILE_PLAYER_OPEN, beep), 0, int, "%d") ||
+			    !BC_ASSERT_EQUAL(ms_filter_call_method(player, MS_PLAYER_SET_LOOP, &no_loop), 0, int, "%d")) goto cleanup;
+			uint64_t marker_start = bctbx_get_cur_time_ms();
+			if (!BC_ASSERT_EQUAL(ms_filter_call_method(rv->source, MS_MIRE_SET_COLOR, &bright), 0, int, "%d") ||
+			    !BC_ASSERT_EQUAL(ms_filter_call_method_noarg(player, MS_FILE_PLAYER_START), 0, int, "%d")) goto cleanup;
+			BC_ASSERT_TRUE(bctbx_get_cur_time_ms() - marker_start <= 20);
+			av_sync_wait(local, remote, lv, rv, marker_start + 350);
+			if (!BC_ASSERT_EQUAL(ms_filter_call_method(rv->source, MS_MIRE_SET_COLOR, &dark), 0, int, "%d")) goto cleanup;
+		}
+		av_sync_wait(local, remote, lv, rv, begin + 22000);
+		if (!BC_ASSERT_EQUAL(audio_stream_mixed_record_stop(local), 0, int, "%d")) goto cleanup;
+		av_sync_wait(local, remote, lv, rv, bctbx_get_cur_time_ms() + 1250);
+	}
+cleanup:
+	if (linked) audio_stream_unlink_video(local, lv);
+	if (lv) video_stream_stop(lv);
+	if (rv) video_stream_stop(rv);
+	if (local) audio_stream_stop(local);
+	if (remote) audio_stream_stop(remote);
+	if (profile) rtp_profile_destroy(profile);
+	unlink(tone);
+	bctbx_free(beep); bctbx_free(silence); bctbx_free(tone); bctbx_free(record);
+}
+#endif
+
 static test_t tests[] = {
+#ifdef VIDEO_ENABLED
+    TEST_NO_TAG("H264 MKV flash and beep sync", av_sync_h264_mkv),
+#endif
     TEST_NO_TAG("Separate recording two-minute distinct segments", separate_recording_long_two_segments),
     TEST_NO_TAG("Separate recording fast RTP clock", separate_recording_fast_rtp_clock),
     TEST_NO_TAG("Separate recording slow RTP clock", separate_recording_slow_rtp_clock),
