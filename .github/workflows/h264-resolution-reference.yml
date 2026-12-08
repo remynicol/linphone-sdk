@@ -1,0 +1,145 @@
+name: H264 MKV resolution reference versus mono and stereo candidate
+on:
+  push:
+    branches: [qualification/h264-resolution-reference]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux-recording-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: reference
+            production: dde596165b4d1b914d1ca6e1a453a73b82332e25
+            opus: 'ON'
+            mkv: 'ON'
+            video: 'ON'
+            h264: 'ON'
+            liblinphone: 'OFF'
+          - profile: candidate-mono
+            production: 4b691ca88691465ec9baa4109a4cf3504e26faf5
+            opus: 'ON'
+            mkv: 'ON'
+            video: 'ON'
+            h264: 'ON'
+            liblinphone: 'OFF'
+          - profile: candidate-stereo
+            production: 4b691ca88691465ec9baa4109a4cf3504e26faf5
+            opus: 'ON'
+            mkv: 'ON'
+            video: 'ON'
+            h264: 'ON'
+            liblinphone: 'OFF'
+    env:
+      SDK_SHA: ${{ github.sha }}
+      QUAL_PROFILE: ${{ matrix.profile }}
+      CCACHE_DIR: /home/runner/.cache/linphone-recording-ccache
+      CCACHE_MAXSIZE: 2G
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch SDK dependencies
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "$SDK_SHA"
+          git checkout --detach "${{ matrix.production }}"
+          for p in mediastreamer2/tester/mediastreamer2_audio_stream_tester.c mediastreamer2/tester/mediastreamer2_tester_private.c .github/qualification/check-h264-resolution.py; do
+            mkdir -p "$(dirname "$p")"
+            git show "$SDK_SHA:$p" > "$p"
+          done
+          if [[ "${{ matrix.profile }}" != reference ]]; then
+            sed -i '1i#define QUAL_CANDIDATE 1' mediastreamer2/tester/mediastreamer2_audio_stream_tester.c
+          fi
+          git rev-parse HEAD
+          git submodule init
+          git config submodule.bcg729.url https://gitlab.linphone.org/BC/public/bcg729.git
+          git config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
+          git submodule update --init --recursive --jobs 4
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg cmake ninja-build ccache yasm nasm doxygen graphviz meson pkg-config perl python3-pystache python3-six python3-graphviz libasound2-dev libpulse-dev libv4l-dev libx11-dev libxv-dev libxfixes-dev libxinerama-dev libglew-dev libgl1-mesa-dev libegl1-mesa-dev libudev-dev libxml2-dev libsqlite3-dev zlib1g-dev libpng-dev libjpeg-dev
+      - uses: actions/cache/restore@v4
+        id: native-cache
+        with:
+          path: /home/runner/.cache/linphone-recording-ccache
+          key: linux-recording-ccache-v1-${{ matrix.profile }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: linux-recording-ccache-v1-
+      - name: Configure SDK and tester
+        run: |
+          set -euxo pipefail
+          ccache --zero-stats
+          cmake --preset=default -B build-recording -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_UNIT_TESTS=ON -DENABLE_TESTS_COMPONENT=ON -DENABLE_MKV=${{ matrix.mkv }} -DENABLE_OPUS=${{ matrix.opus }} -DENABLE_VIDEO=${{ matrix.video }} -DENABLE_VPX=${{ matrix.video }} -DENABLE_AV1=OFF -DENABLE_OPENH264=${{ matrix.h264 }} -DENABLE_EMBEDDED_OPENH264=${{ matrix.h264 }} -DENABLE_NON_FREE_FEATURES=${{ matrix.h264 }} -DENABLE_QRCODE=OFF -DENABLE_SCREENSHARING=OFF -DENABLE_DOC=OFF -DENABLE_STRICT=OFF -DBUILD_LIBLINPHONE=${{ matrix.liblinphone }} -DBUILD_BELLESIP=ON -DENABLE_CXX_WRAPPER=OFF -DENABLE_TOOLS=OFF
+      - name: Build recording and call testers
+        run: |
+          set -euxo pipefail
+          targets=(mediastreamer2-tester)
+          if [[ "${{ matrix.liblinphone }}" == ON ]]; then targets+=(liblinphone-tester); fi
+          if [[ "${{ matrix.h264 }}" == ON ]]; then targets+=(msopenh264); fi
+          cmake --build build-recording --target "${targets[@]}" --parallel 4 2>&1 | tee "$RUNNER_TEMP/recording-build.log"
+          grep -E '^ENABLE_(OPUS|MKV|VIDEO|OPENH264):' build-recording/CMakeCache.txt
+      - name: Execute recording tests
+        run: |
+          set -euo pipefail
+          tester=$(find build-recording -type f -name mediastreamer2-tester -executable -print -quit)
+          test -n "$tester"
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib:$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib64:${LD_LIBRARY_PATH:-}"
+          if [[ "${{ matrix.h264 }}" == ON ]]; then
+            plugin=$(find build-recording -name libmsopenh264.so -type f -print -quit)
+            test -n "$plugin"
+            export MS2_QUALIFICATION_PLUGINS="$(realpath "$(dirname "$plugin")")"
+            export LD_LIBRARY_PATH="$MS2_QUALIFICATION_PLUGINS:$GITHUB_WORKSPACE/build-recording/lib:${LD_LIBRARY_PATH:-}"
+            ldd "$plugin" | tee "$RUNNER_TEMP/openh264-linkage.log"
+            if grep -q "not found" "$RUNNER_TEMP/openh264-linkage.log"; then exit 1; fi
+          fi
+          mkdir -p "$RUNNER_TEMP/recording-results"
+          failed=0
+          run_test() {
+            if ! "$tester" --resource-dir "$GITHUB_WORKSPACE/mediastreamer2/tester" --writable-dir "$RUNNER_TEMP/recording-results" --suite "$1" --test "$2" 2>&1 | tee -a "$RUNNER_TEMP/recording-tests.log"; then
+              failed=1
+            fi
+          }
+          if [[ "${{ matrix.profile }}" == candidate-stereo ]]; then export QUAL_STEREO=1; fi
+          run_test 'AudioStream' 'Reference H264 MKV resolution change'
+          exit "$failed"
+      - name: Independently decode first and appended MKV
+        if: always()
+        run: |
+          set -o pipefail
+          env -u LD_LIBRARY_PATH python3 .github/qualification/check-h264-resolution.py "$RUNNER_TEMP/recording-results" 2>&1 | tee "$RUNNER_TEMP/h264-resolution.log"
+      - name: Cache statistics
+        if: always()
+        run: ccache --show-stats || true
+      - uses: actions/cache/save@v4
+        if: always() && steps.native-cache.outcome == 'success'
+        with:
+          path: /home/runner/.cache/linphone-recording-ccache
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h264-resolution-reference-${{ matrix.profile }}
+          path: |
+            ${{ runner.temp }}/recording-build.log
+            ${{ runner.temp }}/recording-tests.log
+            ${{ runner.temp }}/recording-results/reference-h264-resolution.mkv*
+            ${{ runner.temp }}/h264-resolution.log
+            ${{ runner.temp }}/smff-record-verification.log
+            ${{ runner.temp }}/h265-frame-verification.log
+            ${{ runner.temp }}/recording-results/qualification-h265.smff*
+            ${{ runner.temp }}/recording-results/h265-*.hevc
+            ${{ runner.temp }}/recording-results/diagnostic-*.smff
+            ${{ runner.temp }}/recording-results/diagnostic-*.smff.first
+            ${{ runner.temp }}/openh264-linkage.log
+            build-recording/CMakeCache.txt
+            build-recording/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: ignore
+          retention-days: 7
