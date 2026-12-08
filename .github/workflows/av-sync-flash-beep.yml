@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   linux-recording-tests:
     runs-on: ubuntu-24.04
@@ -20,6 +21,7 @@ jobs:
             h264: 'ON'
             liblinphone: 'OFF'
     env:
+      AV_REPLAY: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[av-artifact-only]') }}
       SDK_SHA: ${{ github.sha }}
       QUAL_PROFILE: ${{ matrix.profile }}
       CCACHE_DIR: /home/runner/.cache/linphone-recording-ccache
@@ -28,10 +30,12 @@ jobs:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@v4
+        if: env.AV_REPLAY != 'true'
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Fetch SDK dependencies
+        if: env.AV_REPLAY != 'true'
         run: |
           set -euxo pipefail
           test "$(git rev-parse HEAD)" = "$SDK_SHA"
@@ -40,10 +44,12 @@ jobs:
           git config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
           git submodule update --init --recursive --jobs 4
       - name: Install build tools
+        if: env.AV_REPLAY != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg cmake ninja-build ccache yasm nasm doxygen graphviz meson pkg-config perl python3-pystache python3-six python3-graphviz libasound2-dev libpulse-dev libv4l-dev libx11-dev libxv-dev libxfixes-dev libxinerama-dev libglew-dev libgl1-mesa-dev libegl1-mesa-dev libudev-dev libxml2-dev libsqlite3-dev zlib1g-dev libpng-dev libjpeg-dev
       - uses: actions/cache/restore@v4
+        if: env.AV_REPLAY != 'true'
         id: native-cache
         with:
           path: /home/runner/.cache/linphone-recording-ccache
@@ -52,11 +58,13 @@ jobs:
             linux-recording-ccache-v1-full-48033142448-1
             linux-recording-ccache-v1-
       - name: Configure SDK and tester
+        if: env.AV_REPLAY != 'true'
         run: |
           set -euxo pipefail
           ccache --zero-stats
           cmake --preset=default -B build-recording -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_UNIT_TESTS=ON -DENABLE_TESTS_COMPONENT=ON -DENABLE_MKV=${{ matrix.mkv }} -DENABLE_OPUS=${{ matrix.opus }} -DENABLE_VIDEO=${{ matrix.video }} -DENABLE_VPX=${{ matrix.video }} -DENABLE_AV1=OFF -DENABLE_OPENH264=${{ matrix.h264 }} -DENABLE_EMBEDDED_OPENH264=${{ matrix.h264 }} -DENABLE_NON_FREE_FEATURES=${{ matrix.h264 }} -DENABLE_QRCODE=OFF -DENABLE_SCREENSHARING=OFF -DENABLE_DOC=OFF -DENABLE_STRICT=OFF -DBUILD_LIBLINPHONE=${{ matrix.liblinphone }} -DBUILD_BELLESIP=ON -DENABLE_CXX_WRAPPER=OFF -DENABLE_TOOLS=OFF
       - name: Build recording and call testers
+        if: env.AV_REPLAY != 'true'
         run: |
           set -euxo pipefail
           targets=(mediastreamer2-tester)
@@ -65,6 +73,7 @@ jobs:
           cmake --build build-recording --target "${targets[@]}" --parallel 4 2>&1 | tee "$RUNNER_TEMP/recording-build.log"
           grep -E '^ENABLE_(OPUS|MKV|VIDEO|OPENH264):' build-recording/CMakeCache.txt
       - name: Execute recording tests
+        if: env.AV_REPLAY != 'true'
         run: |
           set -euo pipefail
           tester=$(find build-recording -type f -name mediastreamer2-tester -executable -print -quit)
@@ -85,6 +94,23 @@ jobs:
             --writable-dir "$RUNNER_TEMP/recording-results" --suite 'AudioStream' \
             --test 'H264 MKV flash and beep sync' 2>&1 | tee "$RUNNER_TEMP/recording-tests.log"
           grep -F 'Test [H264 MKV flash and beep sync] passed' "$RUNNER_TEMP/recording-tests.log"
+      - uses: actions/download-artifact@v4
+        if: env.AV_REPLAY == 'true'
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48037476441
+          name: av-sync-flash-beep-evidence
+          path: ${{ runner.temp }}/av-replay-input
+      - name: Verify the original capture
+        if: env.AV_REPLAY == 'true'
+        run: |
+          set -euo pipefail
+          capture="$RUNNER_TEMP/av-replay-input/_temp/recording-results/qualification-av-sync.mkv"
+          echo "61672d7e48e3c77e78ece0cef6c2fa11524f588a76f6fe34f467fd9dff5e90ae  $capture" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/recording-results"
+          cp "$capture" "$RUNNER_TEMP/recording-results/qualification-av-sync.mkv"
+          command -v ffmpeg
+          command -v ffprobe
       - name: Measure flash and beep time on the same recorded timeline
         run: |
           set -euo pipefail
@@ -107,8 +133,10 @@ jobs:
               if bright and not was_bright:
                   flashes.append(float(timestamp))
               was_bright = bright
-          audio = decode("-map", "0:a:0", "-vn", "-af", "pan=mono|c0=c1,silencedetect=n=-32dB:d=0.12")
-          beeps = list(map(float, re.findall(r"silence_end:\s*([-\d.]+)", audio)))
+          # Frame metadata only: silencedetect logs a synthetic silence_end at EOF,
+          # but only a real silence-to-tone transition attaches to a decoded frame.
+          audio = decode("-map", "0:a:0", "-vn", "-af", "pan=mono|c0=c1,silencedetect=n=-32dB:d=0.12,ametadata=print:key=lavfi.silence_end")
+          beeps = list(map(float, re.findall(r"lavfi\.silence_end=([-\d.]+)", audio)))
           if len(flashes) != 8 or len(beeps) != 8:
               print(json.dumps({"flashes": flashes, "beeps": beeps, "video_frames_seen": len(fields)}))
               raise SystemExit("Expected four independently detected markers per segment")
@@ -120,10 +148,10 @@ jobs:
           assert max(offsets) - min(offsets) <= 120, "Offset changed too much during or across segments"
           PY
       - name: Cache statistics
-        if: always()
+        if: always() && env.AV_REPLAY != 'true'
         run: ccache --show-stats || true
       - uses: actions/cache/save@v4
-        if: always() && steps.native-cache.outcome == 'success'
+        if: always() && env.AV_REPLAY != 'true' && steps.native-cache.outcome == 'success'
         with:
           path: /home/runner/.cache/linphone-recording-ccache
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
