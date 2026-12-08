@@ -2446,14 +2446,27 @@ end:
 	fclose(file);
 }
 
-static void separate_recording_long_two_segments(void) {
+typedef struct {
+	uint64_t origin;
+	int ppm;
+} QualificationClock;
+
+static uint64_t qualification_drift_clock(void *data) {
+	const QualificationClock *clock = (const QualificationClock *)data;
+	uint64_t elapsed = bctbx_get_cur_time_ms() - clock->origin;
+	return (uint64_t)((int64_t)(clock->origin + elapsed) + (int64_t)elapsed * clock->ppm / 1000000);
+}
+
+static void separate_recording_long_two_segments_with_drift(int ppm) {
 	char *local_file = bc_tester_file("qualification-long-local.wav");
 	char *remote_file = bc_tester_file("qualification-long-remote.wav");
-	char *record_file = bc_tester_file("qualification-long-stereo.wav");
+	char *record_file = bc_tester_file(ppm > 0 ? "qualification-drift-fast.wav" : ppm < 0 ? "qualification-drift-slow.wav" : "qualification-long-stereo.wav");
 	RtpProfile *profile = rtp_profile_new("long stereo recording");
 	AudioStream *local = NULL, *remote = NULL;
 	int dummy = 0;
 	bool_t complete = FALSE;
+	QualificationClock clock = {bctbx_get_cur_time_ms(), ppm};
+	rtp_stats_t local_before = {0}, remote_before = {0}, local_after = {0}, remote_after = {0};
 	unlink(record_file);
 	if (!write_recording_test_tone_sequence(local_file, 400, 650, 132, 62) ||
 	    !write_recording_test_tone_sequence(remote_file, 900, 1250, 132, 62))
@@ -2470,12 +2483,28 @@ static void separate_recording_long_two_segments(void) {
 	    !BC_ASSERT_EQUAL(audio_stream_start_with_files(local, profile, "127.0.0.1", MARGAUX_RTP_PORT,
 	                                                  MARGAUX_RTCP_PORT, 0, 50, local_file, NULL), 0, int, "%d"))
 		goto cleanup;
+	if (ppm != 0) {
+		if (!BC_ASSERT_PTR_NOT_NULL(remote->ms.ticker)) goto cleanup;
+		ms_ticker_set_time_func(remote->ms.ticker, qualification_drift_clock, &clock);
+	}
 	wait_for_until(&local->ms, &remote->ms, &dummy, 1, 300);
+	audio_stream_get_local_rtp_stats(local, &local_before);
+	audio_stream_get_local_rtp_stats(remote, &remote_before);
 	for (int segment = 0; segment < 2; ++segment) {
 		if (!BC_ASSERT_EQUAL(audio_stream_mixed_record_start(local), 0, int, "%d")) goto cleanup;
 		wait_for_until(&local->ms, &remote->ms, &dummy, 1, 60000);
 		if (!BC_ASSERT_EQUAL(audio_stream_mixed_record_stop(local), 0, int, "%d")) goto cleanup;
 		if (segment == 0) wait_for_until(&local->ms, &remote->ms, &dummy, 1, 4000);
+	}
+	audio_stream_get_local_rtp_stats(local, &local_after);
+	audio_stream_get_local_rtp_stats(remote, &remote_after);
+	if (ppm != 0) {
+		int64_t l = (int64_t)(local_after.packet_sent - local_before.packet_sent);
+		int64_t r = (int64_t)(remote_after.packet_sent - remote_before.packet_sent);
+		double observed = l > 0 ? 1000000.0 * (r-l) / l : 0.;
+		printf("RTP clock qualification requested=%d ppm local_packets=%lld remote_packets=%lld observed=%f ppm\n", ppm, (long long)l, (long long)r, observed);
+		BC_ASSERT_TRUE(l > 5000 && r > 5000);
+		BC_ASSERT_TRUE(ppm > 0 ? observed > 1500 && observed < 10000 : observed < -1500 && observed > -10000);
 	}
 	complete = TRUE;
 cleanup:
@@ -2491,8 +2520,14 @@ cleanup:
 	bctbx_free(record_file);
 }
 
+static void separate_recording_long_two_segments(void) { separate_recording_long_two_segments_with_drift(0); }
+static void separate_recording_fast_rtp_clock(void) { separate_recording_long_two_segments_with_drift(5000); }
+static void separate_recording_slow_rtp_clock(void) { separate_recording_long_two_segments_with_drift(-5000); }
+
 static test_t tests[] = {
     TEST_NO_TAG("Separate recording two-minute distinct segments", separate_recording_long_two_segments),
+    TEST_NO_TAG("Separate recording fast RTP clock", separate_recording_fast_rtp_clock),
+    TEST_NO_TAG("Separate recording slow RTP clock", separate_recording_slow_rtp_clock),
     TEST_NO_TAG("Separate recording rejects unavailable multimedia features", separate_recording_without_optional_features),
     TEST_NO_TAG("Separate recording with native Opus RTP", separate_recording_native_opus),
 #ifdef VIDEO_ENABLED
