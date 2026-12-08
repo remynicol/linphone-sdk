@@ -109,8 +109,11 @@ jobs:
           echo "61672d7e48e3c77e78ece0cef6c2fa11524f588a76f6fe34f467fd9dff5e90ae  $capture" | sha256sum --check
           mkdir -p "$RUNNER_TEMP/recording-results"
           cp "$capture" "$RUNNER_TEMP/recording-results/qualification-av-sync.mkv"
-          command -v ffmpeg
-          command -v ffprobe
+      - name: Install system FFmpeg for the replay
+        if: env.AV_REPLAY == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Measure flash and beep time on the same recorded timeline
         run: |
           set -euo pipefail
