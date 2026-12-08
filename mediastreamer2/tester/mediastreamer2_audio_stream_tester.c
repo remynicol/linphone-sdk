@@ -2484,8 +2484,8 @@ static void separate_recording_long_two_segments_with_drift(int ppm) {
 	                                                  MARGAUX_RTCP_PORT, 0, 50, local_file, NULL), 0, int, "%d"))
 		goto cleanup;
 	if (ppm != 0) {
-		if (!BC_ASSERT_PTR_NOT_NULL(remote->ms.ticker)) goto cleanup;
-		ms_ticker_set_time_func(remote->ms.ticker, qualification_drift_clock, &clock);
+		if (!BC_ASSERT_PTR_NOT_NULL(remote->ms.sessions.ticker)) goto cleanup;
+		ms_ticker_set_time_func(remote->ms.sessions.ticker, qualification_drift_clock, &clock);
 	}
 	wait_for_until(&local->ms, &remote->ms, &dummy, 1, 300);
 	audio_stream_get_local_rtp_stats(local, &local_before);
