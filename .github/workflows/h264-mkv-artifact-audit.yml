@@ -1,0 +1,37 @@
+name: Audit retained H264 MKV recordings
+on:
+  push:
+    branches: [qualification/h264-mkv-artifact-audit]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [reference, candidate-mono, candidate-stereo]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48001867305
+          name: h264-resolution-reference-${{ matrix.profile }}
+          path: retained
+      - name: Install system FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - name: Verify preserved audio and video packets and independently decode audio
+        run: |
+          set -o pipefail
+          python3 .github/qualification/audit-h264-mkv-artifacts.py retained "${{ matrix.profile }}" | tee audit.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mkv-artifact-audit-${{ matrix.profile }}
+          path: audit.log
+          retention-days: 7
