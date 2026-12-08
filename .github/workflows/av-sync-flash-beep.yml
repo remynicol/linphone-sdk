@@ -48,7 +48,9 @@ jobs:
         with:
           path: /home/runner/.cache/linphone-recording-ccache
           key: linux-recording-ccache-v1-${{ matrix.profile }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: linux-recording-ccache-v1-
+          restore-keys: |
+            linux-recording-ccache-v1-full-48033142448-1
+            linux-recording-ccache-v1-
       - name: Configure SDK and tester
         run: |
           set -euxo pipefail
@@ -77,8 +79,8 @@ jobs:
             if grep -q "not found" "$RUNNER_TEMP/openh264-linkage.log"; then exit 1; fi
           fi
           mkdir -p "$RUNNER_TEMP/recording-results"
-          ffmpeg -hide_banner -loglevel error -f lavfi -i "sine=frequency=1100:sample_rate=8000:duration=0.28" -c:a pcm_s16le "$RUNNER_TEMP/recording-results/qualification-av-beep.wav"
-          ffmpeg -hide_banner -loglevel error -f lavfi -i "anullsrc=r=8000:cl=mono" -t 2 -c:a pcm_s16le "$RUNNER_TEMP/recording-results/qualification-av-silence.wav"
+          env -u LD_LIBRARY_PATH /usr/bin/ffmpeg -hide_banner -loglevel error -f lavfi -i "sine=frequency=1100:sample_rate=8000:duration=0.28" -c:a pcm_s16le "$RUNNER_TEMP/recording-results/qualification-av-beep.wav"
+          env -u LD_LIBRARY_PATH /usr/bin/ffmpeg -hide_banner -loglevel error -f lavfi -i "anullsrc=r=8000:cl=mono" -t 2 -c:a pcm_s16le "$RUNNER_TEMP/recording-results/qualification-av-silence.wav"
           "$tester" --resource-dir "$GITHUB_WORKSPACE/mediastreamer2/tester" \
             --writable-dir "$RUNNER_TEMP/recording-results" --suite 'AudioStream' \
             --test 'H264 MKV flash and beep sync' 2>&1 | tee "$RUNNER_TEMP/recording-tests.log"
