@@ -1,0 +1,141 @@
+name: H264 MKV flash and beep timing
+on:
+  push:
+    branches: [qualification/av-sync-flash-beep]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux-recording-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: full
+            opus: 'ON'
+            mkv: 'ON'
+            video: 'ON'
+            h264: 'ON'
+            liblinphone: 'OFF'
+    env:
+      SDK_SHA: ${{ github.sha }}
+      QUAL_PROFILE: ${{ matrix.profile }}
+      CCACHE_DIR: /home/runner/.cache/linphone-recording-ccache
+      CCACHE_MAXSIZE: 2G
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch SDK dependencies
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "$SDK_SHA"
+          git submodule init
+          git config submodule.bcg729.url https://gitlab.linphone.org/BC/public/bcg729.git
+          git config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
+          git submodule update --init --recursive --jobs 4
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg cmake ninja-build ccache yasm nasm doxygen graphviz meson pkg-config perl python3-pystache python3-six python3-graphviz libasound2-dev libpulse-dev libv4l-dev libx11-dev libxv-dev libxfixes-dev libxinerama-dev libglew-dev libgl1-mesa-dev libegl1-mesa-dev libudev-dev libxml2-dev libsqlite3-dev zlib1g-dev libpng-dev libjpeg-dev
+      - uses: actions/cache/restore@v4
+        id: native-cache
+        with:
+          path: /home/runner/.cache/linphone-recording-ccache
+          key: linux-recording-ccache-v1-${{ matrix.profile }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: linux-recording-ccache-v1-
+      - name: Configure SDK and tester
+        run: |
+          set -euxo pipefail
+          ccache --zero-stats
+          cmake --preset=default -B build-recording -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_UNIT_TESTS=ON -DENABLE_TESTS_COMPONENT=ON -DENABLE_MKV=${{ matrix.mkv }} -DENABLE_OPUS=${{ matrix.opus }} -DENABLE_VIDEO=${{ matrix.video }} -DENABLE_VPX=${{ matrix.video }} -DENABLE_AV1=OFF -DENABLE_OPENH264=${{ matrix.h264 }} -DENABLE_EMBEDDED_OPENH264=${{ matrix.h264 }} -DENABLE_NON_FREE_FEATURES=${{ matrix.h264 }} -DENABLE_QRCODE=OFF -DENABLE_SCREENSHARING=OFF -DENABLE_DOC=OFF -DENABLE_STRICT=OFF -DBUILD_LIBLINPHONE=${{ matrix.liblinphone }} -DBUILD_BELLESIP=ON -DENABLE_CXX_WRAPPER=OFF -DENABLE_TOOLS=OFF
+      - name: Build recording and call testers
+        run: |
+          set -euxo pipefail
+          targets=(mediastreamer2-tester)
+          if [[ "${{ matrix.liblinphone }}" == ON ]]; then targets+=(liblinphone-tester); fi
+          if [[ "${{ matrix.h264 }}" == ON ]]; then targets+=(msopenh264); fi
+          cmake --build build-recording --target "${targets[@]}" --parallel 4 2>&1 | tee "$RUNNER_TEMP/recording-build.log"
+          grep -E '^ENABLE_(OPUS|MKV|VIDEO|OPENH264):' build-recording/CMakeCache.txt
+      - name: Execute recording tests
+        run: |
+          set -euo pipefail
+          tester=$(find build-recording -type f -name mediastreamer2-tester -executable -print -quit)
+          test -n "$tester"
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib:$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib64:${LD_LIBRARY_PATH:-}"
+          if [[ "${{ matrix.h264 }}" == ON ]]; then
+            plugin=$(find build-recording -name libmsopenh264.so -type f -print -quit)
+            test -n "$plugin"
+            export MS2_QUALIFICATION_PLUGINS="$(realpath "$(dirname "$plugin")")"
+            export LD_LIBRARY_PATH="$MS2_QUALIFICATION_PLUGINS:$GITHUB_WORKSPACE/build-recording/lib:${LD_LIBRARY_PATH:-}"
+            ldd "$plugin" | tee "$RUNNER_TEMP/openh264-linkage.log"
+            if grep -q "not found" "$RUNNER_TEMP/openh264-linkage.log"; then exit 1; fi
+          fi
+          mkdir -p "$RUNNER_TEMP/recording-results"
+          ffmpeg -hide_banner -loglevel error -f lavfi -i "sine=frequency=1100:sample_rate=8000:duration=0.28" -c:a pcm_s16le "$RUNNER_TEMP/recording-results/qualification-av-beep.wav"
+          ffmpeg -hide_banner -loglevel error -f lavfi -i "anullsrc=r=8000:cl=mono" -t 2 -c:a pcm_s16le "$RUNNER_TEMP/recording-results/qualification-av-silence.wav"
+          "$tester" --resource-dir "$GITHUB_WORKSPACE/mediastreamer2/tester" \
+            --writable-dir "$RUNNER_TEMP/recording-results" --suite 'AudioStream' \
+            --test 'H264 MKV flash and beep sync' 2>&1 | tee "$RUNNER_TEMP/recording-tests.log"
+          grep -F 'Test [H264 MKV flash and beep sync] passed' "$RUNNER_TEMP/recording-tests.log"
+      - name: Measure flash and beep time on the same recorded timeline
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/recording-results/qualification-av-sync.mkv" <<'PY' | tee "$RUNNER_TEMP/av-sync.json"
+          import json, re, subprocess, sys
+          path = sys.argv[1]
+          def probe(*args):
+              return subprocess.check_output(["ffprobe", "-v", "error", *args, "-of", "json", path], text=True)
+          def decode(*args):
+              result = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-copyts", "-i", path, *args, "-f", "null", "-"], text=True, capture_output=True, check=True)
+              return result.stderr + result.stdout
+          streams = json.loads(probe("-show_entries", "stream=codec_type,codec_name,channels"))["streams"]
+          assert any(s.get("channels") == 2 for s in streams if s["codec_type"] == "audio"), streams
+          assert any(s.get("codec_name") == "h264" for s in streams if s["codec_type"] == "video"), streams
+          video = decode("-map", "0:v:0", "-an", "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG")
+          fields = re.findall(r"pts_time:\s*([-\d.]+).*?lavfi\.signalstats\.YAVG=([\d.]+)", video, re.S)
+          flashes, was_bright = [], False
+          for timestamp, luma in fields:
+              bright = float(luma) > 160
+              if bright and not was_bright:
+                  flashes.append(float(timestamp))
+              was_bright = bright
+          audio = decode("-map", "0:a:0", "-vn", "-af", "pan=mono|c0=c1,silencedetect=n=-32dB:d=0.12")
+          beeps = list(map(float, re.findall(r"silence_end:\s*([-\d.]+)", audio)))
+          if len(flashes) != 8 or len(beeps) != 8:
+              print(json.dumps({"flashes": flashes, "beeps": beeps, "video_frames_seen": len(fields)}))
+              raise SystemExit("Expected four independently detected markers per segment")
+          offsets = [round(1000 * (v - a), 1) for v, a in zip(flashes, beeps)]
+          print(json.dumps({"flashes_seconds": flashes, "beeps_seconds": beeps, "video_minus_audio_ms": offsets,
+                            "criterion_abs_ms": 200, "criterion_span_ms": 120,
+                            "before_stop_ms": offsets[:4], "after_resume_ms": offsets[4:]}, indent=2))
+          assert max(map(abs, offsets)) <= 200, "A marker exceeded the lab offset criterion"
+          assert max(offsets) - min(offsets) <= 120, "Offset changed too much during or across segments"
+          PY
+      - name: Cache statistics
+        if: always()
+        run: ccache --show-stats || true
+      - uses: actions/cache/save@v4
+        if: always() && steps.native-cache.outcome == 'success'
+        with:
+          path: /home/runner/.cache/linphone-recording-ccache
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: av-sync-flash-beep-evidence
+          path: |
+            ${{ runner.temp }}/recording-build.log
+            ${{ runner.temp }}/recording-tests.log
+            ${{ runner.temp }}/av-sync.json
+            ${{ runner.temp }}/recording-results/qualification-av-sync.mkv
+            ${{ runner.temp }}/openh264-linkage.log
+            build-recording/CMakeCache.txt
+            build-recording/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: ignore
+          retention-days: 7
