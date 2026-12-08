@@ -1,3 +1,4 @@
+#include <stdlib.h>
 /*
  * Copyright (c) 2010-2022 Belledonne Communications SARL.
  *
@@ -1939,31 +1940,39 @@ cleanup:
 	bctbx_free(remote_file);
 	bctbx_free(record_file);
 }
-static void reference_vp8_mono_timing(void) {
+static void reference_h264_resolution(void) {
 	AudioStream *local = NULL, *remote = NULL;
 	VideoStream *lv = NULL, *rv = NULL;
 	RtpProfile *profile = NULL;
 	char *local_file = bc_tester_file("reference-local.wav");
 	char *remote_file = bc_tester_file("reference-remote.wav");
-	char *record_file = bc_tester_file("reference-vp8-mono.mkv");
+	char *record_file = bc_tester_file("reference-h264-resolution.mkv");
 	bool_t linked = FALSE;
+	bool_t separate = FALSE;
+#ifdef QUAL_CANDIDATE
+	separate = getenv("QUAL_STEREO") != NULL;
+#endif
+	MSVideoSize received[2] = {{0}};
 	int dummy = 0;
 	unlink(record_file);
-	if (!BC_ASSERT_TRUE(ms_factory_codec_supported(_factory, "vp8"))) goto cleanup;
+	if (!BC_ASSERT_TRUE(ms_factory_codec_supported(_factory, "h264"))) goto cleanup;
 	if (!BC_ASSERT_TRUE(ms_factory_codec_supported(_factory, "opus"))) goto cleanup;
 	if (!write_recording_test_tone(local_file,400) || !write_recording_test_tone(remote_file,900)) goto cleanup;
 	local = audio_stream_new2(_factory,"127.0.0.1",MARIELLE_RTP_PORT,MARIELLE_RTCP_PORT);
 	remote = audio_stream_new2(_factory,"127.0.0.1",MARGAUX_RTP_PORT,MARGAUX_RTCP_PORT);
-	profile = rtp_profile_new("reference MKV VP8");
+	profile = rtp_profile_new("reference MKV H264");
 	rtp_profile_set_payload(profile,OPUS_PAYLOAD_TYPE,&payload_type_opus);
-	PayloadType *vp8 = payload_type_clone(&payload_type_vp8);
+	PayloadType *h264 = payload_type_clone(&payload_type_h264);
 	PayloadTypeAvpfParams avpf = {0};
 	avpf.features = PAYLOAD_TYPE_AVPF_FIR | PAYLOAD_TYPE_AVPF_PLI;
-	payload_type_set_flag(vp8,PAYLOAD_TYPE_RTCP_FEEDBACK_ENABLED);
-	payload_type_set_avpf_params(vp8,avpf);
-	rtp_profile_set_payload(profile,VP8_PAYLOAD_TYPE,vp8);
+	payload_type_set_flag(h264,PAYLOAD_TYPE_RTCP_FEEDBACK_ENABLED);
+	payload_type_set_avpf_params(h264,avpf);
+	rtp_profile_set_payload(profile,H264_PAYLOAD_TYPE,h264);
 	audio_stream_set_features(local,AUDIO_STREAM_FEATURE_MIXED_RECORDING);
 	audio_stream_set_features(remote,0);
+#ifdef QUAL_CANDIDATE
+	if (separate && !BC_ASSERT_TRUE(audio_stream_enable_separate_recording_channels(local,TRUE)==0)) goto cleanup;
+#endif
 	if (!BC_ASSERT_EQUAL(audio_stream_set_mixed_record_file(local,record_file),0,int,"%d")) goto cleanup;
 	if (!BC_ASSERT_EQUAL(audio_stream_start_with_files(remote,profile,"127.0.0.1",MARIELLE_RTP_PORT,MARIELLE_RTCP_PORT,OPUS_PAYLOAD_TYPE,50,remote_file,NULL),0,int,"%d")) goto cleanup;
 	if (!BC_ASSERT_EQUAL(audio_stream_start_with_files(local,profile,"127.0.0.1",MARGAUX_RTP_PORT,MARGAUX_RTCP_PORT,OPUS_PAYLOAD_TYPE,50,local_file,NULL),0,int,"%d")) goto cleanup;
@@ -1973,8 +1982,11 @@ static void reference_vp8_mono_timing(void) {
 	rv = video_stream_new2(_factory,"127.0.0.1",base_port+11,base_port+12);
 	video_stream_set_display_filter_name(lv,"MSVoidSink");
 	video_stream_set_display_filter_name(rv,"MSVoidSink");
-	if (!BC_ASSERT_EQUAL(video_stream_start(lv,profile,"127.0.0.1",base_port+11,"127.0.0.1",base_port+12,VP8_PAYLOAD_TYPE,50,camera),0,int,"%d")) goto cleanup;
-	if (!BC_ASSERT_EQUAL(video_stream_start(rv,profile,"127.0.0.1",base_port+9,"127.0.0.1",base_port+10,VP8_PAYLOAD_TYPE,50,camera),0,int,"%d")) goto cleanup;
+	MSVideoSize initial = {320,240};
+	video_stream_set_sent_video_size(rv, initial);
+	video_stream_set_sent_video_size_max(rv, initial);
+	if (!BC_ASSERT_EQUAL(video_stream_start(lv,profile,"127.0.0.1",base_port+11,"127.0.0.1",base_port+12,H264_PAYLOAD_TYPE,50,camera),0,int,"%d")) goto cleanup;
+	if (!BC_ASSERT_EQUAL(video_stream_start(rv,profile,"127.0.0.1",base_port+9,"127.0.0.1",base_port+10,H264_PAYLOAD_TYPE,50,camera),0,int,"%d")) goto cleanup;
 	audio_stream_link_video(local,lv);
 	linked = TRUE;
 	wait_for_until(&local->ms,&remote->ms,&dummy,1,300);
@@ -1982,7 +1994,7 @@ static void reference_vp8_mono_timing(void) {
 	for (int segment = 0; segment < 2; ++segment) {
 		if (!BC_ASSERT_TRUE(audio_stream_mixed_record_start(local) == 0)) goto cleanup;
 		int fir_before = rv->ms_video_stat.counter_rcvd_fir;
-		for (int tick = 0; tick < 1500; ++tick) {
+		for (int tick = 0; tick < 350; ++tick) {
 			video_stream_iterate(lv);
 			video_stream_iterate(rv);
 			audio_stream_iterate(local);
@@ -1990,9 +2002,13 @@ static void reference_vp8_mono_timing(void) {
 			ms_usleep(10000);
 		}
 		BC_ASSERT_GREATER_STRICT(rv->ms_video_stat.counter_rcvd_fir, fir_before, int, "%d");
+		received[segment] = video_stream_get_received_video_size(lv);
+		printf("H264 resolution segment %d: %dx%d\n",segment+1,received[segment].width,received[segment].height);
+		BC_ASSERT_TRUE(received[segment].width > 0 && received[segment].height > 0);
+		if (segment == 1) BC_ASSERT_FALSE(ms_video_size_equal(received[0], received[1]));
 		BC_ASSERT_EQUAL(audio_stream_mixed_record_stop(local), 0, int, "%d");
 		if (segment == 0) {
-			check_recording_channels(record_file, MS_MKV_PLAYER_ID, FALSE, TRUE, "vp8", 0);
+			check_recording_channels(record_file, MS_MKV_PLAYER_ID, separate, TRUE, "h264", 0);
 			MSFilter *player = ms_factory_create_filter(_factory, MS_MKV_PLAYER_ID);
 			if (!BC_ASSERT_PTR_NOT_NULL(player)) goto cleanup;
 			if (BC_ASSERT_TRUE(ms_filter_call_method(player, MS_PLAYER_OPEN, record_file) == 0)) {
@@ -2000,11 +2016,28 @@ static void reference_vp8_mono_timing(void) {
 				ms_filter_call_method_noarg(player, MS_PLAYER_CLOSE);
 			}
 			ms_filter_destroy(player);
-			if (!BC_ASSERT_TRUE(segment_boundary > 13000)) goto cleanup;
+			if (!BC_ASSERT_TRUE(segment_boundary > 2000)) goto cleanup;
+			char *first = bc_tester_file("reference-h264-resolution.mkv.first");
+			FILE *in = fopen(record_file, "rb");
+			FILE *out = fopen(first, "wb");
+			unsigned char buf[4096];
+			size_t n;
+			if (BC_ASSERT_PTR_NOT_NULL(in) && BC_ASSERT_PTR_NOT_NULL(out)) {
+				while ((n=fread(buf,1,sizeof(buf),in))>0) BC_ASSERT_EQUAL(fwrite(buf,1,n,out),n,size_t,"%zu");
+				BC_ASSERT_FALSE(ferror(in));
+			}
+			if(in) fclose(in);
+			if(out) fclose(out);
+			bctbx_free(first);
+			MSVideoSize next = {176,144};
+			video_stream_set_sent_video_size(rv,next);
+			video_stream_set_sent_video_size_max(rv,next);
+			video_stream_update_video_params(rv);
+			video_stream_send_vfu(rv);
 		}
 		wait_for_until(&local->ms, &remote->ms, &dummy, 1, 300);
 	}
-	check_recording_channels(record_file, MS_MKV_PLAYER_ID, FALSE, TRUE, "vp8", segment_boundary);
+	check_recording_channels(record_file, MS_MKV_PLAYER_ID, separate, TRUE, "h264", segment_boundary);
 cleanup:
 	if (linked) audio_stream_unlink_video(local,lv);
 	if (lv) video_stream_stop(lv);
@@ -2022,7 +2055,7 @@ cleanup:
 static test_t tests[] = {
 #ifdef VIDEO_ENABLED
     TEST_NO_TAG("Reference mono H264 SMFF", reference_smff_h264_mono),
-    TEST_NO_TAG("Reference mono VP8 AV timing", reference_vp8_mono_timing),
+    TEST_NO_TAG("Reference H264 MKV resolution change", reference_h264_resolution),
 #endif
     TEST_NO_TAG("Basic audio stream", basic_audio_stream),
     TEST_NO_TAG("Multicast audio stream", multicast_audio_stream),
