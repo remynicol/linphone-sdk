@@ -18,17 +18,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
           ref: ce1c60438b388acf1078f7d4464554a1eb6dbd22
           persist-credentials: false
       - name: Fetch SDK dependencies
         run: |
           set -euxo pipefail
           test "$(git rev-parse HEAD)" = "$SDK_SHA"
+          git fetch --no-recurse-submodules https://github.com/BelledonneCommunications/linphone-sdk.git 'refs/tags/*:refs/tags/*'
+          git describe --tags
           git submodule init
           git config submodule.bcg729.url https://gitlab.linphone.org/BC/public/bcg729.git
           git config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
-          git submodule update --init --recursive --jobs 4
+          for attempt in 1 2 3; do
+            if git submodule update --init --recursive --jobs 4; then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep "$((attempt * 15))"
+          done
+          git submodule foreach --recursive 'git fetch --tags --no-recurse-submodules origin'
+          git -C bctoolbox describe --tags
       - name: Install build tools
         run: |
           sudo apt-get update
