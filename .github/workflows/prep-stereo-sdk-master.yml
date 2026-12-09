@@ -47,7 +47,7 @@ jobs:
       - name: Build recording and call testers
         run: |
           set -euxo pipefail
-          cmake --build build-recording --target mediastreamer2-tester linphone --parallel 4 2>&1 | tee "$RUNNER_TEMP/recording-build.log"
+          cmake --build build-recording --target mediastreamer2-tester liblinphone --parallel 4 2>&1 | tee "$RUNNER_TEMP/recording-build.log"
       - name: Execute recording regressions
         run: |
           set -euxo pipefail
