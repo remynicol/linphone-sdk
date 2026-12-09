@@ -2356,8 +2356,12 @@ static void check_preserved_mono_mkv(const char *path) {
 
 	if (!BC_ASSERT_PTR_NOT_NULL(player) || !BC_ASSERT_PTR_NOT_NULL(decoder) || !BC_ASSERT_PTR_NOT_NULL(sink))
 		goto cleanup;
-	if (!BC_ASSERT_EQUAL(ms_filter_call_method(player, MS_PLAYER_OPEN, (void *)path), 0, int, "%d")) goto cleanup;
-	if (!BC_ASSERT_EQUAL(ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &audio), 0, int, "%d") ||
+	const int player_open_result = ms_filter_call_method(player, MS_PLAYER_OPEN, (void *)path);
+	BC_ASSERT_EQUAL(player_open_result, 0, int, "%d");
+	if (player_open_result != 0) goto cleanup;
+	const int format_read_result = ms_filter_call_method(player, MS_FILTER_GET_OUTPUT_FMT, &audio);
+	BC_ASSERT_EQUAL(format_read_result, 0, int, "%d");
+	if (format_read_result != 0 ||
 	    !BC_ASSERT_PTR_NOT_NULL(audio.fmt)) goto cleanup;
 	BC_ASSERT_EQUAL(audio.fmt->nchannels, channels, int, "%d");
 	BC_ASSERT_EQUAL(audio.fmt->rate, rate, int, "%d");
@@ -2374,7 +2378,9 @@ static void check_preserved_mono_mkv(const char *path) {
 	linked = TRUE;
 	ms_filter_call_method(player, MS_PLAYER_GET_DURATION, &duration);
 	BC_ASSERT_GREATER_STRICT(duration, 3000, int, "%d");
-	if (!BC_ASSERT_EQUAL(ms_filter_call_method_noarg(player, MS_PLAYER_START), 0, int, "%d")) goto cleanup;
+	const int player_start_result = ms_filter_call_method_noarg(player, MS_PLAYER_START);
+	BC_ASSERT_EQUAL(player_start_result, 0, int, "%d");
+	if (player_start_result != 0) goto cleanup;
 	for (int i = 0; i < MAX(500, duration / (int)ticker.interval + 100); ++i) {
 		MSPlayerState state;
 		mblk_t *block;
@@ -2439,26 +2445,32 @@ static void mixed_recording_duplicate_start_and_add_video(void) {
 	audio_stream_set_features(local, AUDIO_STREAM_FEATURE_MIXED_RECORDING);
 	audio_stream_set_features(remote, 0);
 	BC_ASSERT_EQUAL(audio_stream_set_mixed_record_file(local, record_file), 0, int, "%d");
-	if (!BC_ASSERT_EQUAL(audio_stream_start_with_files(remote, profile, "127.0.0.1", MARIELLE_RTP_PORT,
-	                                                  MARIELLE_RTCP_PORT, 0, 50, remote_file, NULL), 0, int, "%d"))
-		goto cleanup;
-	if (!BC_ASSERT_EQUAL(audio_stream_start_with_files(local, profile, "127.0.0.1", MARGAUX_RTP_PORT,
-	                                                  MARGAUX_RTCP_PORT, 0, 50, local_file, NULL), 0, int, "%d"))
-		goto cleanup;
+	const int remote_audio_start_result = audio_stream_start_with_files(remote, profile, "127.0.0.1", MARIELLE_RTP_PORT,
+	                                                  MARIELLE_RTCP_PORT, 0, 50, remote_file, NULL);
+	BC_ASSERT_EQUAL(remote_audio_start_result, 0, int, "%d");
+	if (remote_audio_start_result != 0) goto cleanup;
+	const int local_audio_start_result = audio_stream_start_with_files(local, profile, "127.0.0.1", MARGAUX_RTP_PORT,
+	                                                  MARGAUX_RTCP_PORT, 0, 50, local_file, NULL);
+	BC_ASSERT_EQUAL(local_audio_start_result, 0, int, "%d");
+	if (local_audio_start_result != 0) goto cleanup;
 	MSWebCam *camera = mediastreamer2_tester_get_mire(_factory);
 	if (!BC_ASSERT_PTR_NOT_NULL(camera)) goto cleanup;
 	local_video = video_stream_new2(_factory, "127.0.0.1", base_port + 9, base_port + 10);
 	remote_video = video_stream_new2(_factory, "127.0.0.1", base_port + 11, base_port + 12);
 	video_stream_set_display_filter_name(local_video, "MSVoidSink");
 	video_stream_set_display_filter_name(remote_video, "MSVoidSink");
-	if (!BC_ASSERT_EQUAL(video_stream_start(local_video, profile, "127.0.0.1", base_port + 11,
-	                                        "127.0.0.1", base_port + 12, VP8_PAYLOAD_TYPE, 50, camera), 0, int, "%d"))
-		goto cleanup;
-	if (!BC_ASSERT_EQUAL(video_stream_start(remote_video, profile, "127.0.0.1", base_port + 9,
-	                                        "127.0.0.1", base_port + 10, VP8_PAYLOAD_TYPE, 50, camera), 0, int, "%d"))
-		goto cleanup;
+	const int local_video_start_result = video_stream_start(local_video, profile, "127.0.0.1", base_port + 11,
+	                                        "127.0.0.1", base_port + 12, VP8_PAYLOAD_TYPE, 50, camera);
+	BC_ASSERT_EQUAL(local_video_start_result, 0, int, "%d");
+	if (local_video_start_result != 0) goto cleanup;
+	const int remote_video_start_result = video_stream_start(remote_video, profile, "127.0.0.1", base_port + 9,
+	                                        "127.0.0.1", base_port + 10, VP8_PAYLOAD_TYPE, 50, camera);
+	BC_ASSERT_EQUAL(remote_video_start_result, 0, int, "%d");
+	if (remote_video_start_result != 0) goto cleanup;
 	wait_for_until(&local->ms, &remote->ms, &dummy, 1, 300);
-	if (!BC_ASSERT_EQUAL(audio_stream_mixed_record_start(local), 0, int, "%d")) goto cleanup;
+	const int recording_start_result = audio_stream_mixed_record_start(local);
+	BC_ASSERT_EQUAL(recording_start_result, 0, int, "%d");
+	if (recording_start_result != 0) goto cleanup;
 	wait_for_until(&local->ms, &remote->ms, &dummy, 1, 1200);
 	BC_ASSERT_EQUAL(audio_stream_mixed_record_start(local), 0, int, "%d");
 	BC_ASSERT_TRUE(audio_stream_mixed_record_is_running(local));
