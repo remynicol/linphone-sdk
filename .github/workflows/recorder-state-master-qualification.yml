@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
-      SDK_SHA: 6b472ddb653d8020a4c275a3a6b53e1fcdf99c47
+      SDK_SHA: 4e86d2e699e731ad6c7657a103c39f3ccd8e589d
       CCACHE_DIR: /home/runner/.cache/linphone-recording-ccache
       CCACHE_MAXSIZE: 2G
       CMAKE_C_COMPILER_LAUNCHER: ccache
@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6b472ddb653d8020a4c275a3a6b53e1fcdf99c47
+          ref: 4e86d2e699e731ad6c7657a103c39f3ccd8e589d
           fetch-depth: 0
           persist-credentials: false
       - name: Fetch SDK dependencies
