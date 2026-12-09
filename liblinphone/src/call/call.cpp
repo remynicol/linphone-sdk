@@ -1013,9 +1013,12 @@ void Call::updateRecordState(SalMediaRecord state) {
 		if (getState() == CallSession::State::StreamsRunning) {
 			MediaSessionParams params(*getParams());
 			params.setRecordingState(state);
-			static_pointer_cast<MediaSession>(getActiveSession())->update(&params, CallSession::UpdateMethod::Update);
+			if (static_pointer_cast<MediaSession>(getActiveSession())->update(&params, CallSession::UpdateMethod::Update) !=
+			    0) {
+				lWarning() << "Could not send recording state update";
+			}
 		} else {
-			lWarning() << "Recording cannot sent an update when the call is not in StreamRunning";
+			lWarning() << "Cannot send recording state update outside StreamsRunning";
 		}
 	} else {
 		MediaSessionParams *params = new MediaSessionParams(*getParams());
@@ -1025,7 +1028,8 @@ void Call::updateRecordState(SalMediaRecord state) {
 }
 
 void Call::startRecording() {
-	if (static_pointer_cast<MediaSession>(getActiveSession())->startRecording()) {
+	auto media = static_pointer_cast<MediaSession>(getActiveSession());
+	if (!media->isRecording() && media->startRecording()) {
 		updateRecordState(SalMediaRecordOn);
 	}
 }
@@ -1036,7 +1040,7 @@ void Call::stopRecording() {
 }
 
 bool Call::isRecording() {
-	return static_pointer_cast<MediaSession>(getActiveSession())->getMediaParams()->isRecording();
+	return static_pointer_cast<MediaSession>(getActiveSession())->isRecording();
 }
 
 LinphoneStatus Call::takePreviewSnapshot(const string &file) {

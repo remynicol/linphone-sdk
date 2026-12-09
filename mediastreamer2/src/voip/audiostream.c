@@ -2089,10 +2089,14 @@ int audio_stream_set_mixed_record_file(AudioStream *st, const char *filename) {
 			st->features |= AUDIO_STREAM_FEATURE_MIXED_RECORDING;
 		}
 	}
+	if ((!st->recorder_file && !filename) ||
+	    (st->recorder_file && filename && strcmp(st->recorder_file, filename) == 0)) return 0;
+	char *new_file = filename ? ms_strdup(filename) : NULL;
 	if (st->recorder_file) {
 		audio_stream_mixed_record_stop(st);
+		ms_free(st->recorder_file);
 	}
-	st->recorder_file = filename ? ms_strdup(filename) : NULL;
+	st->recorder_file = new_file;
 	return 0;
 }
 
@@ -2135,6 +2139,14 @@ static void audio_stream_workaround_mkv_crash(AudioStream *st) {
 	}
 }
 
+bool_t audio_stream_mixed_record_is_running(AudioStream *st) {
+	if (!st || !st->recorder || !st->recorder_file) return FALSE;
+	MSFilter *recorder = get_recorder(st);
+	MSRecorderState state = MSRecorderClosed;
+	return recorder && ms_filter_call_method(recorder, MS_RECORDER_GET_STATE, &state) == 0 &&
+	       state == MSRecorderRunning;
+}
+
 int audio_stream_mixed_record_start(AudioStream *st) {
 	if (st->recorder && st->recorder_file) {
 		int pin = 1;
@@ -2142,13 +2154,16 @@ int audio_stream_mixed_record_start(AudioStream *st) {
 		MSAudioMixerCtl mctl = {0};
 		MSFilter *recorder = get_recorder(st);
 
-		if (recorder == NULL) return -1;
-		audio_stream_workaround_mkv_crash(st);
-		ms_filter_call_method(recorder, MS_RECORDER_GET_STATE, &state);
+		if (recorder == NULL || ms_filter_call_method(recorder, MS_RECORDER_GET_STATE, &state) != 0) return -1;
+		if (state == MSRecorderRunning) return 0;
 		if (state == MSRecorderClosed) {
-			if (ms_filter_call_method(recorder, MS_RECORDER_OPEN, st->recorder_file) == -1) return -1;
+			audio_stream_workaround_mkv_crash(st);
+			if (ms_filter_call_method(recorder, MS_RECORDER_OPEN, st->recorder_file) != 0) return -1;
 		}
-		ms_filter_call_method_noarg(recorder, MS_RECORDER_START);
+		if (ms_filter_call_method_noarg(recorder, MS_RECORDER_START) != 0) {
+			ms_filter_call_method_noarg(recorder, MS_RECORDER_CLOSE);
+			return -1;
+		}
 		ms_filter_call_method(st->recv_tee, MS_TEE_UNMUTE, &pin);
 		mctl.pin = pin;
 		mctl.param.enabled = TRUE;
