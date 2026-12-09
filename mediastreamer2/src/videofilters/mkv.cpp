@@ -2005,6 +2005,7 @@ static int recorder_open_file(MSFilter *f, void *arg) {
 	           obj->openMode == MKV_OPEN_APPEND ? "append" : "create");
 	if (matroska_open_file(&obj->file, filename, obj->openMode) != 0) {
 		ms_error("MKVRecorder: fail to open %s", filename);
+		matroska_close_file(&obj->file);
 		goto fail;
 	}
 
@@ -2203,6 +2204,18 @@ static int recorder_close(MSFilter *f, BCTBX_UNUSED(void *arg)) {
 	ms_message("MKVRecorder: closing file");
 	if (obj->state == MSRecorderClosed) {
 		ms_warning("MKVRecorder: no file has been opened");
+		goto end;
+	}
+
+	if (!obj->tracksInitialized) {
+		matroska_close_file(&obj->file);
+		for (i = 0; i < f->desc->ninputs; i++) {
+			if (f->inputs[i] != NULL) ms_queue_flush(f->inputs[i]);
+			ms_free(obj->timeLoopCancelers[i]);
+			obj->timeLoopCancelers[i] = NULL;
+		}
+		time_corrector_reset(&obj->timeCorrector);
+		obj->state = MSRecorderClosed;
 		goto end;
 	}
 
