@@ -1,0 +1,261 @@
+name: Compare recording SDK public stream layouts on master
+on:
+  push:
+    branches: [ci/stereo-master-abi-headers]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare-linux-stream-layout:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Materialize both exact header trees
+        run: |
+          set -euxo pipefail
+          git worktree add --detach abi-original 125ffaeeab45449065d55413a3ff9926edf4d80d
+          git worktree add --detach abi-stereo ce1c60438b388acf1078f7d4464554a1eb6dbd22
+          for tree in abi-original abi-stereo; do
+            for dep in bctoolbox ortp; do
+              if [ ! -f "$tree/$dep/CMakeLists.txt" ]; then
+                git -C "$tree" config "submodule.$dep.url" "https://github.com/BelledonneCommunications/$dep.git"
+                git -C "$tree" submodule update --init "$dep"
+              fi
+            done
+          done
+      - name: Compile real header layouts in both configurations
+        run: |
+          set -euxo pipefail
+          cat >"$RUNNER_TEMP/stream-layout.c" <<'EOF'
+          #include <stddef.h>
+          #include <stdio.h>
+          #include <mediastreamer2/mediastream.h>
+          #define LAYOUT(T) printf("%s.align %zu\n%s.size %zu\n", #T, _Alignof(T), #T, sizeof(T))
+          #define FIELD(T, F) printf("%s.%s %zu %zu\n", #T, #F, offsetof(T, F), sizeof(((T *)0)->F))
+          int main(void) {
+            LAYOUT(AudioStream);
+            FIELD(AudioStream, ms);
+            FIELD(AudioStream, playcard);
+            FIELD(AudioStream, captcard);
+            FIELD(AudioStream, soundread);
+            FIELD(AudioStream, soundwrite);
+            FIELD(AudioStream, dtmfgen);
+            FIELD(AudioStream, dtmfgen_rtp);
+            FIELD(AudioStream, baudot_generator);
+            FIELD(AudioStream, baudot_detector);
+            FIELD(AudioStream, plc);
+            FIELD(AudioStream, ec);
+            FIELD(AudioStream, volsend);
+            FIELD(AudioStream, volrecv);
+            FIELD(AudioStream, vad);
+            FIELD(AudioStream, local_mixer);
+            FIELD(AudioStream, local_player);
+            FIELD(AudioStream, local_player_resampler);
+            FIELD(AudioStream, read_decoder);
+            FIELD(AudioStream, write_encoder);
+            FIELD(AudioStream, read_resampler);
+            FIELD(AudioStream, write_resampler);
+            FIELD(AudioStream, mic_equalizer);
+            FIELD(AudioStream, spk_equalizer);
+            FIELD(AudioStream, dummy);
+            FIELD(AudioStream, recv_tee);
+            FIELD(AudioStream, recorder_mixer);
+            FIELD(AudioStream, recorder);
+            FIELD(AudioStream, outbound_mixer);
+            FIELD(AudioStream, noise_suppressor);
+            FIELD(AudioStream, av_recorder);
+            FIELD(AudioStream, av_player);
+            FIELD(AudioStream, flowcontrol);
+            FIELD(AudioStream, rtp_io_session);
+            FIELD(AudioStream, vaddtx);
+            FIELD(AudioStream, recorder_file);
+            FIELD(AudioStream, el_type);
+            FIELD(AudioStream, eq_loc);
+            FIELD(AudioStream, features);
+            FIELD(AudioStream, sample_rate);
+            FIELD(AudioStream, nchannels);
+            FIELD(AudioStream, videostream);
+            FIELD(AudioStream, audio_route);
+            FIELD(AudioStream, play_dtmfs);
+            FIELD(AudioStream, use_ec);
+            FIELD(AudioStream, force_software_ec);
+            FIELD(AudioStream, use_gc);
+            FIELD(AudioStream, use_agc);
+            FIELD(AudioStream, use_ns);
+            FIELD(AudioStream, mic_eq_active);
+            FIELD(AudioStream, spk_eq_active);
+            FIELD(AudioStream, use_ng);
+            FIELD(AudioStream, is_ec_delay_set);
+            FIELD(AudioStream, disable_record_on_mute);
+            FIELD(AudioStream, last_mic_gain_level_db);
+            FIELD(AudioStream, participants_volumes);
+            FIELD(AudioStream, mixer_to_client_extension_id);
+            FIELD(AudioStream, client_to_mixer_extension_id);
+            FIELD(AudioStream, is_speaking_cb);
+            FIELD(AudioStream, is_speaking_user_pointer);
+            FIELD(AudioStream, is_muted_cb);
+            FIELD(AudioStream, is_muted_user_pointer);
+            FIELD(AudioStream, active_speaker_cb);
+            FIELD(AudioStream, active_speaker_user_pointer);
+            FIELD(AudioStream, active_speaker_ssrc);
+            FIELD(AudioStream, audio_route_changed_cb);
+            FIELD(AudioStream, audio_route_changed_cb_user_data);
+            FIELD(AudioStream, bundled_recv_branches);
+            LAYOUT(MediaStream);
+            FIELD(MediaStream, type);
+            FIELD(MediaStream, state);
+            FIELD(MediaStream, sessions);
+            FIELD(MediaStream, evq);
+            FIELD(MediaStream, rtprecv);
+            FIELD(MediaStream, rtpsend);
+            FIELD(MediaStream, encoder);
+            FIELD(MediaStream, decoder);
+            FIELD(MediaStream, voidsink);
+            FIELD(MediaStream, rc);
+            FIELD(MediaStream, qi);
+            FIELD(MediaStream, ice_check_list);
+            FIELD(MediaStream, start_time);
+            FIELD(MediaStream, last_iterate_time);
+            FIELD(MediaStream, last_packet_count);
+            FIELD(MediaStream, last_packet_time);
+            FIELD(MediaStream, rc_algorithm);
+            FIELD(MediaStream, current_pt);
+            FIELD(MediaStream, log_tag);
+            FIELD(MediaStream, rc_enable);
+            FIELD(MediaStream, is_beginning);
+            FIELD(MediaStream, stun_allowed);
+            FIELD(MediaStream, target_bitrate);
+            FIELD(MediaStream, max_target_bitrate);
+            FIELD(MediaStream, process_rtcp);
+            FIELD(MediaStream, evd);
+            FIELD(MediaStream, factory);
+            FIELD(MediaStream, bandwidth_controller);
+            FIELD(MediaStream, video_quality_controller);
+            FIELD(MediaStream, direction);
+            FIELD(MediaStream, fec_parameters);
+            FIELD(MediaStream, fec_stream);
+            FIELD(MediaStream, local_mix_conference);
+            FIELD(MediaStream, transfer_mode);
+            FIELD(MediaStream, last_goog_remb_received);
+            LAYOUT(VideoStream);
+            FIELD(VideoStream, ms);
+            FIELD(VideoStream, jpegwriter);
+            FIELD(VideoStream, local_jpegwriter);
+            FIELD(VideoStream, output);
+            FIELD(VideoStream, output2);
+            FIELD(VideoStream, qrcode);
+            FIELD(VideoStream, recorder_output);
+            FIELD(VideoStream, pixconv);
+            FIELD(VideoStream, sizeconv);
+            FIELD(VideoStream, source);
+            FIELD(VideoStream, tee);
+            FIELD(VideoStream, tee2);
+            FIELD(VideoStream, tee3);
+            FIELD(VideoStream, void_source);
+            FIELD(VideoStream, itcsink);
+            FIELD(VideoStream, forward_sink);
+            FIELD(VideoStream, aggregator);
+            FIELD(VideoStream, branches);
+            FIELD(VideoStream, sent_vsize);
+            FIELD(VideoStream, preview_vsize);
+            FIELD(VideoStream, max_sent_vsize);
+            FIELD(VideoStream, forced_fps);
+            FIELD(VideoStream, configured_fps);
+            FIELD(VideoStream, real_fps);
+            FIELD(VideoStream, corner);
+            FIELD(VideoStream, rendercb);
+            FIELD(VideoStream, render_pointer);
+            FIELD(VideoStream, eventcb);
+            FIELD(VideoStream, event_pointer);
+            FIELD(VideoStream, displaycb);
+            FIELD(VideoStream, display_pointer);
+            FIELD(VideoStream, display_name);
+            FIELD(VideoStream, window_id);
+            FIELD(VideoStream, preview_window_id);
+            FIELD(VideoStream, video_descriptor);
+            FIELD(VideoStream, dir);
+            FIELD(VideoStream, decode_rect);
+            FIELD(VideoStream, cam);
+            FIELD(VideoStream, rtp_io_session);
+            FIELD(VideoStream, preset);
+            FIELD(VideoStream, vconf_list);
+            FIELD(VideoStream, audiostream);
+            FIELD(VideoStream, nack_context);
+            FIELD(VideoStream, device_orientation);
+            FIELD(VideoStream, last_reported_decoding_error_time);
+            FIELD(VideoStream, last_fps_check);
+            FIELD(VideoStream, last_camera_check);
+            FIELD(VideoStream, dead_camera_check_count);
+            FIELD(VideoStream, cameracb);
+            FIELD(VideoStream, camera_pointer);
+            FIELD(VideoStream, ms_video_stat);
+            FIELD(VideoStream, encoder_control_cb);
+            FIELD(VideoStream, encoder_control_cb_user_data);
+            FIELD(VideoStream, display_mode);
+            FIELD(VideoStream, preview_display_mode);
+            FIELD(VideoStream, frame_marking_extension_id);
+            FIELD(VideoStream, label);
+            FIELD(VideoStream, content);
+            FIELD(VideoStream, use_preview_window);
+            FIELD(VideoStream, enable_qrcode_decoder);
+            FIELD(VideoStream, freeze_on_error);
+            FIELD(VideoStream, display_filter_auto_rotate_enabled);
+            FIELD(VideoStream, source_performs_encoding);
+            FIELD(VideoStream, output_performs_decoding);
+            FIELD(VideoStream, player_active);
+            FIELD(VideoStream, staticimage_webcam_fps_optimization);
+            FIELD(VideoStream, is_forwarding);
+            FIELD(VideoStream, wait_for_frame_decoded);
+            FIELD(VideoStream, fallback_to_dummy_codec);
+            FIELD(VideoStream, csrc_changed_cb);
+            FIELD(VideoStream, csrc_changed_cb_user_data);
+            FIELD(VideoStream, new_csrc);
+            FIELD(VideoStream, is_thumbnail);
+            FIELD(VideoStream, fec_stream);
+            FIELD(VideoStream, local_screen_sharing_enabled);
+            FIELD(VideoStream, active_speaker_mode);
+            FIELD(VideoStream, csrc_change_received);
+          #ifdef STEREO
+            FIELD(AudioStream, recorder_tee);
+            FIELD(AudioStream, separate_recording_channels);
+            FIELD(AudioStream, av_recorder_separate_channels);
+          #endif
+            return 0;
+          }
+          EOF
+          for variant in original stereo; do
+            t="abi-$variant"
+            flag=()
+            if [ "$variant" = stereo ]; then flag=(-DSTEREO); fi
+            cc -std=gnu11 -I"$t/mediastreamer2/include" -I"$t/ortp/include" -I"$t/bctoolbox/include" "${flag[@]}" "$RUNNER_TEMP/stream-layout.c" -o "$RUNNER_TEMP/stream-layout-$variant"
+            "$RUNNER_TEMP/stream-layout-$variant" > "$RUNNER_TEMP/stream-layout-$variant.txt"
+          done
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          def read(variant):
+              return {v[0]: tuple(map(int, v[1:])) for v in (l.split() for l in (tmp / f"stream-layout-{variant}.txt").read_text().splitlines())}
+          old, new = read("original"), read("stereo")
+          assert set(new) - set(old) == {"AudioStream.recorder_tee","AudioStream.separate_recording_channels","AudioStream.av_recorder_separate_channels"}
+          changed = {k: (v, new.get(k)) for k, v in old.items() if new.get(k) != v}
+          assert set(changed) == {"AudioStream.size"}, changed
+          assert new["AudioStream.size"][0] > old["AudioStream.size"][0], changed
+          assert all(new[k][0] >= old["AudioStream.size"][0] for k in set(new) - set(old)), new
+          for struct in ("AudioStream", "MediaStream", "VideoStream"):
+              print(struct, "align", old[struct + ".align"][0], "size", old[struct + ".size"][0], "->", new[struct + ".size"][0])
+          print("Checked", len(old)-6, "historic field offsets/sizes")
+          for field in sorted(set(new) - set(old)):
+              print(field, "offset/size", *new[field])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-x86_64-stream-abi
+          path: ${{ runner.temp }}/stream-layout-*.txt
+          if-no-files-found: ignore
+          retention-days: 7
