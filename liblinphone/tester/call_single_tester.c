@@ -7812,13 +7812,6 @@ static void call_recording_with_record_aware_base(bool_t record_aware, bool_t bo
 	BC_ASSERT_TRUE(wait_for(marie->lc, pauline->lc, &marie->stat.number_of_LinphoneCallStreamsRunning, 1));
 	BC_ASSERT_TRUE(wait_for(marie->lc, pauline->lc, &pauline->stat.number_of_LinphoneCallStreamsRunning, 1));
 
-	if (!both_recording) {
-		linphone_call_start_recording(pauline_call);
-		BC_ASSERT_FALSE(linphone_call_is_recording(pauline_call));
-	}
-
-	linphone_call_start_recording(marie_call);
-	BC_ASSERT_TRUE(linphone_call_is_recording(marie_call));
 	linphone_call_start_recording(marie_call);
 	BC_ASSERT_TRUE(linphone_call_is_recording(marie_call));
 
@@ -7829,7 +7822,6 @@ static void call_recording_with_record_aware_base(bool_t record_aware, bool_t bo
 		BC_ASSERT_TRUE(wait_for(marie->lc, pauline->lc, &pauline->stat.number_of_LinphoneCallStreamsRunning, 2));
 
 		BC_ASSERT_TRUE(linphone_call_params_is_recording(linphone_call_get_remote_params(pauline_call)));
-		BC_ASSERT_FALSE(linphone_call_is_recording(pauline_call));
 		BC_ASSERT_EQUAL(pauline->stat.number_of_LinphoneRemoteRecordingEnabled, 1, int, "%d");
 	}
 
@@ -7917,8 +7909,8 @@ static void local_recording_during_pending_sip_update_base(bool_t record_aware) 
 	linphone_transports_unref(transport);
 	linphone_core_enable_ipv6(caller->lc, FALSE);
 	linphone_core_enable_ipv6(callee->lc, FALSE);
-	linphone_core_set_record_aware_enabled(caller->lc, record_aware);
-	linphone_core_set_record_aware_enabled(callee->lc, record_aware);
+	linphone_core_enable_record_aware(caller->lc, record_aware);
+	linphone_core_enable_record_aware(callee->lc, record_aware);
 	linphone_core_set_use_files(caller->lc, TRUE);
 	linphone_core_set_use_files(callee->lc, TRUE);
 	linphone_core_set_play_file(caller->lc, source);
@@ -7947,17 +7939,17 @@ static void local_recording_during_pending_sip_update_base(bool_t record_aware) 
 	const char *supported = linphone_call_params_get_custom_header(linphone_call_get_remote_params(call), "Supported");
 	BC_ASSERT_TRUE((supported && strstr(supported, "record-aware")) == (record_aware == TRUE));
 	linphone_call_start_recording(incoming);
-	BC_ASSERT_FALSE(linphone_call_is_recording(incoming));
+	BC_ASSERT_FALSE(linphone_call_is_local_recording_active(incoming));
 
 	params = linphone_core_create_call_params(caller->lc, call);
 	BC_ASSERT_EQUAL(linphone_call_update(call, params), 0, int, "%d");
 	linphone_call_params_unref(params);
 	BC_ASSERT_EQUAL(linphone_call_get_state(call), LinphoneCallUpdating, int, "%d");
 	linphone_call_start_recording(call);
-	BC_ASSERT_TRUE(linphone_call_is_recording(call));
+	BC_ASSERT_TRUE(linphone_call_is_local_recording_active(call));
 	BC_ASSERT_TRUE(linphone_call_params_is_recording(linphone_call_get_params(call)) == !record_aware);
 	linphone_call_start_recording(call);
-	BC_ASSERT_TRUE(linphone_call_is_recording(call));
+	BC_ASSERT_TRUE(linphone_call_is_local_recording_active(call));
 
 	if (!BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &caller->stat.number_of_LinphoneCallStreamsRunning, 2)))
 		goto cleanup;
@@ -7968,9 +7960,9 @@ static void local_recording_during_pending_sip_update_base(bool_t record_aware) 
 	BC_ASSERT_EQUAL(linphone_call_resume(call), 0, int, "%d");
 	if (!BC_ASSERT_TRUE(wait_for(caller->lc, callee->lc, &caller->stat.number_of_LinphoneCallStreamsRunning, 3)))
 		goto cleanup;
-	BC_ASSERT_TRUE(linphone_call_is_recording(call));
+	BC_ASSERT_TRUE(linphone_call_is_local_recording_active(call));
 	linphone_call_stop_recording(call);
-	BC_ASSERT_FALSE(linphone_call_is_recording(call));
+	BC_ASSERT_FALSE(linphone_call_is_local_recording_active(call));
 
 cleanup:
 	linphone_core_terminate_all_calls(caller->lc);

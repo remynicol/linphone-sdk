@@ -1011,7 +1011,7 @@ void Call::sendVfuRequest() {
 }
 
 void Call::updateRecordState(SalMediaRecord state) {
-	if (linphone_core_is_record_aware_enabled(getCore()->getCCore()) && getRemoteParams()->recordAwareEnabled()) {
+	if (linphone_core_record_aware_enabled(getCore()->getCCore()) && getRemoteParams()->recordAwareEnabled()) {
 		if (getState() == CallSession::State::StreamsRunning) {
 			MediaSessionParams params(*getParams());
 			params.setRecordingState(state);
@@ -1041,6 +1041,10 @@ void Call::stopRecording() {
 }
 
 bool Call::isRecording() {
+	return getMediaSession()->getMediaParams()->isRecording();
+}
+
+bool Call::isLocalRecordingActive() {
 	return getMediaSession()->isRecording();
 }
 
