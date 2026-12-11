@@ -1019,7 +1019,7 @@ void Call::sendVfuRequest() {
 }
 
 void Call::updateRecordState(SalMediaRecord state) {
-	if (linphone_core_is_record_aware_enabled(getCore()->getCCore()) && getRemoteParams() &&
+	if (linphone_core_record_aware_enabled(getCore()->getCCore()) && getRemoteParams() &&
 	    getRemoteParams()->recordAwareEnabled()) {
 		if (getState() == CallSession::State::StreamsRunning) {
 			MediaSessionParams params(*getParams());
