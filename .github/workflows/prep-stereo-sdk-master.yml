@@ -38,8 +38,14 @@ jobs:
             if [ "$attempt" -eq 3 ]; then exit 1; fi
             sleep "$((attempt * 15))"
           done
-          git submodule foreach --recursive 'git fetch --tags --no-recurse-submodules origin'
-          git -C bctoolbox describe --tags
+          git submodule status --recursive | tee "$RUNNER_TEMP/recording-submodules.txt"
+          if grep -Eq '^[-+U]' "$RUNNER_TEMP/recording-submodules.txt"; then exit 1; fi
+          # Full submodule clones already fetch reachable tags. Fetch explicitly
+          # only if the version check for bctoolbox requires it.
+          if ! git -C bctoolbox describe --tags; then
+            git -C bctoolbox fetch --tags --no-recurse-submodules origin
+            git -C bctoolbox describe --tags
+          fi
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -69,6 +75,7 @@ jobs:
           run_test() {
             "$tester" --resource-dir "$GITHUB_WORKSPACE/mediastreamer2/tester" --writable-dir "$RUNNER_TEMP/recording-results" --suite "$1" --test "$2" 2>&1 | tee -a "$RUNNER_TEMP/recording-tests.log"
           }
+          run_test 'AudioStream' 'Mixed recording defaults to mono'
           run_test 'AudioStream' 'Separate recording channels WAV'
           run_test 'AudioStream' 'Separate recording channels MKV'
           run_test 'AudioStream' 'Separate recording channels SMFF'
@@ -97,6 +104,7 @@ jobs:
             ${{ runner.temp }}/recording-build.log
             ${{ runner.temp }}/recording-tests.log
             ${{ runner.temp }}/recording-revisions.txt
+            ${{ runner.temp }}/recording-submodules.txt
             ${{ runner.temp }}/recording-results/qualification-*.wav
             ${{ runner.temp }}/recording-results/qualification-*.mkv
             build-recording/CMakeCache.txt
