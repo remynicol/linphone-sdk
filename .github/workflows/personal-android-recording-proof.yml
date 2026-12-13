@@ -1,7 +1,7 @@
-name: Qualify isolated recorder controls on Android master
+name: Qualify isolated stereo recording on Android master
 on:
   push:
-    branches: [ci/review-indicator-android-current-master]
+    branches: [ci/review-stereo-android-current-master]
     paths: ['.github/workflows/personal-android-recording-proof.yml']
 permissions:
   contents: read
@@ -13,9 +13,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: recorder-x86_64
-            sdk: d8b30675bd56dbcff1ae1cc90a49810a379f1768
-            app: 6de54b03ed549f52c324445d2ccd64c7db1fe6e6
+          - variant: stereo-x86_64
+            sdk: 807385c72e9cfa870626295d372b105f1b7c58db
+            app: 34205a4f7eb3af8895c0ad7f9123781290474763
     name: ${{ matrix.variant }} SDK and app
     env:
       SDK_SHA: ${{ matrix.sdk }}
@@ -319,12 +319,13 @@ jobs:
             done
             test -f "$target"
           }
-          VARIANT=recorder run_scenario indicator off
-          python3 "$evidence/check_recordings.py" "$evidence" recorder | tee "$evidence/manual-verification.txt"
+          VARIANT=stereo run_scenario mono off
+          VARIANT=stereo run_scenario stereo on
+          python3 "$evidence/check_recordings.py" "$evidence" stereo | tee "$evidence/manual-verification.txt"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: linphone-indicator-master-android-emulator-evidence
+          name: linphone-stereo-master-android-emulator-evidence
           path: ${{ runner.temp }}/recording-qualification/
           retention-days: 30
           if-no-files-found: warn
