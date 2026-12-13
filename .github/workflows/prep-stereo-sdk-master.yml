@@ -25,7 +25,9 @@ jobs:
         run: |
           set -euxo pipefail
           test "$(git rev-parse HEAD)" = "$SDK_SHA"
-          test "$(git rev-parse HEAD^)" = "0732da18cba49893a88dfc0a22398fd4c2abbc62"
+          test "$(git rev-parse HEAD^)" = "807385c72e9cfa870626295d372b105f1b7c58db"
+          test "$(git rev-parse HEAD^^)" = "0732da18cba49893a88dfc0a22398fd4c2abbc62"
+          printf 'SDK=%s\nSDK_PARENT=%s\nSDK_BASE=%s\nCI=%s\n' "$SDK_SHA" "$(git rev-parse HEAD^)" "$(git rev-parse HEAD^^)" "$GITHUB_SHA" > "$RUNNER_TEMP/recording-revisions.txt"
           git fetch --no-recurse-submodules https://github.com/BelledonneCommunications/linphone-sdk.git 'refs/tags/*:refs/tags/*'
           git describe --tags
           git submodule init
@@ -94,6 +96,7 @@ jobs:
           path: |
             ${{ runner.temp }}/recording-build.log
             ${{ runner.temp }}/recording-tests.log
+            ${{ runner.temp }}/recording-revisions.txt
             ${{ runner.temp }}/recording-results/qualification-*.wav
             ${{ runner.temp }}/recording-results/qualification-*.mkv
             build-recording/CMakeCache.txt
