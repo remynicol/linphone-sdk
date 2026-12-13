@@ -262,6 +262,7 @@ jobs:
           grep -Eq '^lib/x86_64/.*\.so$' "$evidence/apk-members.txt"
           echo "APK=$apk" >> "$GITHUB_ENV"
           echo "APKTEST=$apktest" >> "$GITHUB_ENV"
+      # The stereo-only fixture tests manual recording, without the separate indicator API.
       - name: Emulator SIP call and recording checks
         timeout-minutes: 20
         shell: bash
