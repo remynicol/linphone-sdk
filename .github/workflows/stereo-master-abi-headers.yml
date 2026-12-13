@@ -1,7 +1,7 @@
 name: Compare recording SDK public stream layouts on master
 on:
   push:
-    branches: [ci/stereo-master-abi-headers]
+    branches: [ci/review-stereo-sdk-current-abi]
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,8 +17,8 @@ jobs:
       - name: Materialize both exact header trees
         run: |
           set -euxo pipefail
-          git worktree add --detach abi-original 125ffaeeab45449065d55413a3ff9926edf4d80d
-          git worktree add --detach abi-stereo ce1c60438b388acf1078f7d4464554a1eb6dbd22
+          git worktree add --detach abi-original 0732da18cba49893a88dfc0a22398fd4c2abbc62
+          git worktree add --detach abi-stereo 807385c72e9cfa870626295d372b105f1b7c58db
           for tree in abi-original abi-stereo; do
             for dep in bctoolbox ortp; do
               if [ ! -f "$tree/$dep/CMakeLists.txt" ]; then
