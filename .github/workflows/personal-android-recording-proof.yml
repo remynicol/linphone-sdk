@@ -1,0 +1,471 @@
+name: Personal Android recording compile and emulator proof
+on:
+  push:
+    branches: [ci/personal-android-recording-proof-20261213]
+    paths: ['.github/workflows/personal-android-recording-proof.yml']
+permissions:
+  contents: read
+jobs:
+  arm64_compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: personal-arm64
+            sdk: b28cfd15cb8dfa566f7cb37629e49d7680bbf31c
+            app: 1c94274e761a09bf404980c63344fef15020ff2b
+    name: ${{ matrix.variant }} SDK and app
+    env:
+      SDK_SHA: ${{ matrix.sdk }}
+      APP_SHA: ${{ matrix.app }}
+      CCACHE_DIR: /home/runner/.cache/linphone-ccache
+      CCACHE_MAXSIZE: 3G
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: remynicol/linphone-android
+          ref: ${{ matrix.app }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: '15859902'
+          packages: platform-tools
+      - name: Restore exact SDK Maven repository
+        id: sdk-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/linphone-sdk/build-android/maven_repository
+          key: android-aar-v1-ubuntu24-arm64-r30-jdk17-mkv-master-${{ env.SDK_SHA }}
+      - name: Restore native compilation cache
+        id: native-cache
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: android-ccache-v1-ubuntu24-arm64-r30-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.variant }}
+          restore-keys: |
+            android-ccache-v1-ubuntu24-arm64-r30-
+      - name: Restore Gradle dependencies
+        id: gradle-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: android-gradle-v1-ubuntu24-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.variant }}
+          restore-keys: |
+            android-gradle-v1-ubuntu24-
+      - name: Install build tools
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build yasm nasm doxygen meson pkg-config perl python3-pystache python3-six python3-graphviz rsync ccache
+          command -v sdkmanager
+          sdkmanager --version
+          sdkmanager --list --channel=3 > "$RUNNER_TEMP/sdk-packages.txt"
+          grep -E "platforms;android-(34|37)|build-tools;37" "$RUNNER_TEMP/sdk-packages.txt" || true
+          sdkmanager --channel=3 "platforms;android-34" "platforms;android-37.2" "platform-tools"
+          test -f "$ANDROID_HOME/platforms/android-37.2/android.jar"
+          if [[ "${{ steps.sdk-cache.outputs.cache-hit }}" != "true" ]]; then
+            curl -fL --retry 3 https://dl.google.com/android/repository/android-ndk-r30-linux.zip -o "$RUNNER_TEMP/ndk.zip"
+            unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+            rm "$RUNNER_TEMP/ndk.zip"
+            echo "ANDROID_NDK_HOME=$RUNNER_TEMP/android-ndk-r30" >> "$GITHUB_ENV"
+            echo "$RUNNER_TEMP/android-ndk-r30" >> "$GITHUB_PATH"
+            ccache --zero-stats
+          fi
+      - name: Clone pinned SDK and dependencies
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git clone https://github.com/remynicol/linphone-sdk.git "$RUNNER_TEMP/linphone-sdk"
+          cd "$RUNNER_TEMP/linphone-sdk"
+          git checkout --detach "$SDK_SHA"
+          test "$(git rev-parse HEAD)" = "$SDK_SHA"
+          git fetch --no-recurse-submodules https://github.com/BelledonneCommunications/linphone-sdk.git 'refs/tags/*:refs/tags/*'
+          git describe --tags
+          git submodule init
+          git config submodule.bcg729.url https://gitlab.linphone.org/BC/public/bcg729.git
+          git config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
+          for attempt in 1 2 3; do
+            if git submodule update --init --recursive --jobs 4; then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep "$((attempt * 15))"
+          done
+          git submodule foreach --recursive 'git fetch --tags --no-recurse-submodules origin'
+          git -C bctoolbox describe --tags
+      # The upstream SDK R30 build image uses JDK 17; the app requires JDK 21.
+      - name: Set up Java 17 for SDK packaging
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build ARM64 SDK
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/linphone-sdk"
+          export CCACHE_BASEDIR="$RUNNER_TEMP/linphone-sdk"
+          cmake --preset=android-sdk -G Ninja -B build-android -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLINPHONESDK_ANDROID_ARCHS=arm64 -DENABLE_MKV=ON
+          java -version
+          cmake --build build-android --parallel 2 2>&1 | tee "$RUNNER_TEMP/sdk-build.log"
+          test -f build-android/maven_repository/org/linphone/linphone-sdk-android/maven-metadata.xml
+      - name: Save exact SDK Maven repository before app build
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/linphone-sdk/build-android/maven_repository
+          key: android-aar-v1-ubuntu24-arm64-r30-jdk17-mkv-master-${{ env.SDK_SHA }}
+      - name: Native cache statistics
+        if: always() && steps.sdk-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: ccache --show-stats || true
+      - name: Save native cache even after a build failure
+        if: always() && steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - name: Set up Java 21 for Android application
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build debug APK using only local SDK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          local_sdk="$RUNNER_TEMP/linphone-sdk/build-android"
+          test -f "$local_sdk/maven_repository/org/linphone/linphone-sdk-android/maven-metadata.xml"
+          sed -i 's/val useDifferentPackageNameForDebugBuild = false/val useDifferentPackageNameForDebugBuild = true/' app/build.gradle.kts
+          grep -Fx 'val useDifferentPackageNameForDebugBuild = true' app/build.gradle.kts
+          chmod +x gradlew
+          ./gradlew --no-daemon -PLinphoneSdkBuildDir="$local_sdk" assembleDebug 2>&1 | tee "$RUNNER_TEMP/android-build.log"
+          grep -F 'Using locally built SDK from maven repository' "$RUNNER_TEMP/android-build.log"
+          ! grep -F 'Using CI built SDK from maven repository' "$RUNNER_TEMP/android-build.log"
+          apk=$(find app/build/outputs/apk/debug -name '*.apk' -print -quit)
+          test -n "$apk"
+          unzip -Z1 "$apk" | grep 'lib/arm64-v8a/' > "$RUNNER_TEMP/apk-native-libraries.txt"
+      - name: Save Gradle dependencies even on failure
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-master-${{ matrix.variant }}-logs
+          path: |
+            ${{ runner.temp }}/sdk-packages.txt
+            ${{ runner.temp }}/sdk-build.log
+            ${{ runner.temp }}/android-build.log
+            ${{ runner.temp }}/apk-native-libraries.txt
+          retention-days: 7
+          if-no-files-found: ignore
+  x86_64_emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: personal-x86_64
+            sdk: b28cfd15cb8dfa566f7cb37629e49d7680bbf31c
+            app: 1c94274e761a09bf404980c63344fef15020ff2b
+    name: ${{ matrix.variant }} SDK and app
+    env:
+      SDK_SHA: ${{ matrix.sdk }}
+      APP_SHA: ${{ matrix.app }}
+      IMAGE: system-images;android-35;google_apis;x86_64
+      CCACHE_DIR: /home/runner/.cache/linphone-ccache
+      CCACHE_MAXSIZE: 3G
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: remynicol/linphone-android
+          ref: ${{ matrix.app }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: _personal_qualification_ci
+          sparse-checkout: ci/personal-android-recording-fixtures
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: '15859902'
+          packages: platform-tools
+      - name: Restore exact SDK Maven repository
+        id: sdk-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/linphone-sdk/build-android/maven_repository
+          key: android-aar-v1-ubuntu24-x86_64-r30-jdk17-mkv-master-${{ env.SDK_SHA }}
+      - name: Restore native compilation cache
+        id: native-cache
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: android-ccache-v1-ubuntu24-x86_64-r30-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.variant }}
+          restore-keys: |
+            android-ccache-v1-ubuntu24-x86_64-r30-
+      - name: Restore Gradle dependencies
+        id: gradle-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: android-gradle-v1-ubuntu24-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.variant }}
+          restore-keys: |
+            android-gradle-v1-ubuntu24-
+      - name: Install build tools
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build yasm nasm doxygen meson pkg-config perl python3-pystache python3-six python3-graphviz rsync ccache
+          command -v sdkmanager
+          sdkmanager --version
+          sdkmanager --list --channel=3 > "$RUNNER_TEMP/sdk-packages.txt"
+          grep -E "platforms;android-(34|37)|build-tools;37" "$RUNNER_TEMP/sdk-packages.txt" || true
+          sdkmanager --channel=3 "platforms;android-34" "platforms;android-37.2" "platform-tools"
+          test -f "$ANDROID_HOME/platforms/android-37.2/android.jar"
+          if [[ "${{ steps.sdk-cache.outputs.cache-hit }}" != "true" ]]; then
+            curl -fL --retry 3 https://dl.google.com/android/repository/android-ndk-r30-linux.zip -o "$RUNNER_TEMP/ndk.zip"
+            unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+            rm "$RUNNER_TEMP/ndk.zip"
+            echo "ANDROID_NDK_HOME=$RUNNER_TEMP/android-ndk-r30" >> "$GITHUB_ENV"
+            echo "$RUNNER_TEMP/android-ndk-r30" >> "$GITHUB_PATH"
+            ccache --zero-stats
+          fi
+      - name: Clone pinned SDK and dependencies
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git clone https://github.com/remynicol/linphone-sdk.git "$RUNNER_TEMP/linphone-sdk"
+          cd "$RUNNER_TEMP/linphone-sdk"
+          git checkout --detach "$SDK_SHA"
+          test "$(git rev-parse HEAD)" = "$SDK_SHA"
+          git fetch --no-recurse-submodules https://github.com/BelledonneCommunications/linphone-sdk.git 'refs/tags/*:refs/tags/*'
+          git describe --tags
+          git submodule init
+          git config submodule.bcg729.url https://gitlab.linphone.org/BC/public/bcg729.git
+          git config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
+          for attempt in 1 2 3; do
+            if git submodule update --init --recursive --jobs 4; then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep "$((attempt * 15))"
+          done
+          git submodule foreach --recursive 'git fetch --tags --no-recurse-submodules origin'
+          git -C bctoolbox describe --tags
+      # The upstream SDK R30 build image uses JDK 17; the app requires JDK 21.
+      - name: Set up Java 17 for SDK packaging
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build x86_64 SDK
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/linphone-sdk"
+          export CCACHE_BASEDIR="$RUNNER_TEMP/linphone-sdk"
+          cmake --preset=android-sdk -G Ninja -B build-android -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLINPHONESDK_ANDROID_ARCHS=x86_64 -DENABLE_MKV=ON
+          java -version
+          cmake --build build-android --parallel 2 2>&1 | tee "$RUNNER_TEMP/sdk-build.log"
+          test -f build-android/maven_repository/org/linphone/linphone-sdk-android/maven-metadata.xml
+      - name: Save exact SDK Maven repository before app build
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/linphone-sdk/build-android/maven_repository
+          key: android-aar-v1-ubuntu24-x86_64-r30-jdk17-mkv-master-${{ env.SDK_SHA }}
+      - name: Native cache statistics
+        if: always() && steps.sdk-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: ccache --show-stats || true
+      - name: Save native cache even after a build failure
+        if: always() && steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - name: Set up Java 21 for Android application
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android emulator, API image, and compile platforms
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sdkmanager --channel=3 "platforms;android-34" "platforms;android-37.2" "platform-tools" "emulator" "$IMAGE"
+          test -c /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg
+          fi
+          command -v ffmpeg
+          command -v ffprobe
+      - name: Build exact app source with test-only x86_64 packaging and instrumentation
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test -f "$RUNNER_TEMP/linphone-sdk/build-android/maven_repository/org/linphone/linphone-sdk-android/maven-metadata.xml"
+          evidence="$RUNNER_TEMP/recording-qualification"
+          mkdir -p "$evidence" app/src/androidTest/java/org/linphone/qualification
+          cp _personal_qualification_ci/ci/personal-android-recording-fixtures/RecordingAcceptance.kt app/src/androidTest/java/org/linphone/qualification/RecordingAcceptance.kt
+          cp _personal_qualification_ci/ci/personal-android-recording-fixtures/check_recordings.py "$evidence/check_recordings.py"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/build.gradle.kts")
+          s = p.read_text()
+          old = 'abiFilters += listOf("armeabi-v7a", "arm64-v8a")'
+          assert s.count(old) == 1
+          assert s.count("    defaultConfig {") == 1
+          assert s.count("\ndependencies {") == 1
+          s = s.replace(old, 'abiFilters += listOf("x86_64")')
+          s = s.replace("    defaultConfig {", '    defaultConfig {\n        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"')
+          s = s.replace("\ndependencies {", '\ndependencies {\n    androidTestImplementation("androidx.test:runner:1.6.2")\n    androidTestImplementation("androidx.test.ext:junit:1.2.1")')
+          p.write_text(s)
+          PY
+          # Stage just JUnit from the documented Google Cloud Maven Central mirror.
+          # The binary digest is independently published in Bazel's Maven lockfile:
+          # https://bazel.googlesource.com/bazel/+/d13c9641a187b5a3026ebb9093aeb480fdfe1838/maven_install.json
+          junit_repo="$RUNNER_TEMP/qualification-junit-maven"
+          junit_coord=junit/junit/4.13.2
+          junit_base="https://maven-central.storage-download.googleapis.com/maven2/$junit_coord"
+          mkdir -p "$junit_repo/$junit_coord"
+          for ext in pom jar; do
+            curl --fail --silent --show-error --proto '=https' --max-time 30 \
+              "$junit_base/junit-4.13.2.$ext" -o "$junit_repo/$junit_coord/junit-4.13.2.$ext"
+          done
+          printf '%s  %s\n' 8e495b634469d64fb8acfa3495a065cbacc8a0fff55ce1e31007be4c16dc57d3 \
+            "$junit_repo/$junit_coord/junit-4.13.2.jar" | sha256sum -c -
+          export QUALIFICATION_JUNIT_REPO="$junit_repo"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          import xml.etree.ElementTree as ET
+          ns = {"m": "http://maven.apache.org/POM/4.0.0"}
+          pom = ET.parse(Path(os.environ["QUALIFICATION_JUNIT_REPO"]) / "junit/junit/4.13.2/junit-4.13.2.pom")
+          assert [pom.findtext("m:" + k, namespaces=ns) for k in ("groupId", "artifactId", "version")] == ["junit", "junit", "4.13.2"]
+          runtime = []
+          for dep in pom.findall("./m:dependencies/m:dependency", ns):
+              if dep.findtext("m:scope", namespaces=ns) != "test":
+                  runtime.append(tuple(dep.findtext("m:" + k, namespaces=ns) for k in ("groupId", "artifactId", "version")))
+          assert runtime == [("org.hamcrest", "hamcrest-core", "${hamcrestVersion}")]
+          assert pom.findtext("m:properties/m:hamcrestVersion", namespaces=ns) == "1.3"
+          settings = Path("settings.gradle.kts")
+          configured = settings.read_text()
+          boundary = "    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)\n\n    repositories {\n"
+          assert configured.count(boundary) == 1
+          settings.write_text(configured.replace(boundary, boundary + """        exclusiveContent {
+                      forRepository {
+                          maven {
+                              url = uri(System.getenv("QUALIFICATION_JUNIT_REPO"))
+                              metadataSources { mavenPom() }
+                          }
+                      }
+                      filter { includeVersion("junit", "junit", "4.13.2") }
+                  }
+          """, 1))
+          PY
+          test "$(git diff --name-only)" = "$(printf '%s\n' app/build.gradle.kts settings.gradle.kts)"
+          printf 'app=%s\nsdk=%s\nabi=x86_64\n' "$APP_SHA" "$SDK_SHA" > "$evidence/provenance.txt"
+          git diff -- app/build.gradle.kts > "$evidence/packaging-only.patch"
+          git diff -- settings.gradle.kts > "$evidence/junit-repository-only.patch"
+          chmod +x gradlew
+          ./gradlew --no-daemon -PLinphoneSdkBuildDir="$RUNNER_TEMP/linphone-sdk/build-android" assembleDebug assembleDebugAndroidTest 2>&1 | tee "$evidence/build.log"
+          grep -F 'Using locally built SDK from maven repository' "$evidence/build.log"
+          ! grep -F 'Using CI built SDK from maven repository' "$evidence/build.log"
+          apk="$(find app/build/outputs/apk/debug -name '*.apk' -print -quit)"
+          apktest="$(find app/build/outputs/apk/androidTest/debug -name '*.apk' -print -quit)"
+          test -f "$apk" && test -f "$apktest"
+          unzip -Z1 "$apk" > "$evidence/apk-members.txt"
+          grep -Eq '^lib/x86_64/.*\.so$' "$evidence/apk-members.txt"
+          echo "APK=$apk" >> "$GITHUB_ENV"
+          echo "APKTEST=$apktest" >> "$GITHUB_ENV"
+      - name: Emulator SIP call and recording checks
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/recording-qualification"
+          echo no | avdmanager create avd --force --name qualification --package "$IMAGE"
+          "$ANDROID_HOME/emulator/emulator" -avd qualification -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect -no-audio -accel on > "$evidence/emulator.log" 2>&1 &
+          trap 'timeout 30s adb logcat -d > "$evidence/logcat.txt" 2>&1 || true; adb emu kill || true' EXIT
+          timeout 240s adb wait-for-device
+          for i in $(seq 1 100); do
+            [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] && break
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          adb install -g "$APK"
+          adb install -g "$APKTEST"
+          package="$(apkanalyzer manifest application-id "$APK")"
+          test_package="$(apkanalyzer manifest application-id "$APKTEST")"
+          [[ "$package" =~ ^org\.linphone([.][a-z]+)?$ ]]
+          test "$test_package" = "$package.test"
+          run_scenario() {
+            local name="$1" mode="$2"
+            timeout 240s adb shell am instrument -w -e class org.linphone.qualification.RecordingAcceptance -e variant "$VARIANT" -e stereoMode "$mode" "$test_package/androidx.test.runner.AndroidJUnitRunner" | tee "$evidence/instrumentation-$name.txt"
+            grep -F 'OK (1 test)' "$evidence/instrumentation-$name.txt"
+            adb exec-out run-as "$package" cat "files/recording-qualification/$name.mkv" > "$evidence/$name.mkv"
+          }
+          reset_app() {
+            adb shell am force-stop "$package"
+            adb shell pm clear "$package" | grep -Fx Success
+            adb install -r -g "$APK"
+          }
+          VARIANT=recorder run_scenario indicator off
+          reset_app
+          VARIANT=stereo run_scenario mono off
+          reset_app
+          VARIANT=stereo run_scenario stereo on
+          python3 "$evidence/check_recordings.py" "$evidence" recorder | tee "$evidence/manual-verification.txt"
+          python3 "$evidence/check_recordings.py" "$evidence" stereo | tee "$evidence/auto-stereo-verification.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linphone-personal-master-android-emulator-evidence
+          path: ${{ runner.temp }}/recording-qualification/
+          retention-days: 30
+          if-no-files-found: warn
