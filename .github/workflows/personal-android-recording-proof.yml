@@ -221,6 +221,20 @@ jobs:
           assert pom.findtext("m:properties/m:hamcrestVersion", namespaces=ns) == "1.3"
           settings = Path("settings.gradle.kts")
           configured = settings.read_text()
+          # Resolve the pinned Foojay plugin directly from its official portal,
+          # without first probing unrelated repositories for its marker.
+          plugin_boundary = "pluginManagement {\n    repositories {\n"
+          assert configured.count(plugin_boundary) == 1
+          configured = configured.replace(plugin_boundary, plugin_boundary + """        exclusiveContent {
+                      forRepository {
+                          maven { url = uri("https://plugins.gradle.org/m2/") }
+                      }
+                      filter {
+                          includeGroup("org.gradle.toolchains.foojay-resolver-convention")
+                          includeGroup("org.gradle.toolchains")
+                      }
+                  }
+          """, 1)
           boundary = "    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)\n\n    repositories {\n"
           assert configured.count(boundary) == 1
           settings.write_text(configured.replace(boundary, boundary + """        exclusiveContent {
@@ -237,7 +251,7 @@ jobs:
           test "$(git diff --name-only)" = "$(printf '%s\n' app/build.gradle.kts settings.gradle.kts)"
           printf 'app=%s\nsdk=%s\nabi=x86_64\n' "$APP_SHA" "$SDK_SHA" > "$evidence/provenance.txt"
           git diff -- app/build.gradle.kts > "$evidence/packaging-only.patch"
-          git diff -- settings.gradle.kts > "$evidence/junit-repository-only.patch"
+          git diff -- settings.gradle.kts > "$evidence/test-repositories-only.patch"
           chmod +x gradlew
           ./gradlew --no-daemon -PLinphoneSdkBuildDir="$RUNNER_TEMP/linphone-sdk/build-android" assembleDebug assembleDebugAndroidTest 2>&1 | tee "$evidence/build.log"
           grep -F 'Using locally built SDK from maven repository' "$evidence/build.log"
