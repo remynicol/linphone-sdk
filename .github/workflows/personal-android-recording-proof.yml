@@ -107,17 +107,18 @@ jobs:
           git config submodule.bcg729.url https://gitlab.linphone.org/BC/public/bcg729.git
           git config submodule.bcmatroska2.url https://gitlab.linphone.org/BC/public/bcmatroska2.git
           for attempt in 1 2 3; do
-            if git submodule update --init --recursive --jobs 4; then break; fi
+            # A failed clone can leave a gitlink at the right commit but without
+            # a full checkout. Reapply the pinned commit in this fresh CI tree.
+            if git submodule update --init --checkout --force --recursive --jobs 2; then break; fi
             if [ "$attempt" -eq 3 ]; then exit 1; fi
-            sleep "$((attempt * 15))"
+            sleep "$((attempt * 30))"
           done
-          git submodule foreach --recursive '
-            for attempt in 1 2 3; do
-              if git fetch --tags --no-recurse-submodules origin; then exit 0; fi
-              if [ "$attempt" -eq 3 ]; then exit 1; fi
-              sleep "$((attempt * 20))"
-            done
-          '
+          mkdir -p "$RUNNER_TEMP/recording-qualification"
+          git submodule status --recursive | tee "$RUNNER_TEMP/recording-qualification/submodules.txt"
+          if grep -Eq '^[-+U]' "$RUNNER_TEMP/recording-qualification/submodules.txt"; then exit 1; fi
+          for dependency in bv16-floatingpoint decaf gsm jsoncpp libyuv mbedtls; do
+            test -f "external/$dependency/CMakeLists.txt"
+          done
           git -C bctoolbox describe --tags
       # The upstream SDK R30 build image uses JDK 17; the app requires JDK 21.
       - name: Set up Java 17 for SDK packaging
