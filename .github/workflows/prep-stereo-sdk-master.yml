@@ -1,7 +1,7 @@
 name: Qualify isolated stereo SDK port on upstream master
 on:
   push:
-    branches: [ci/prep-stereo-sdk-master]
+    branches: [ci/review-stereo-sdk-current-master]
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
-      SDK_SHA: 8dbaed2b68c645d07dae5e3b8c6e5ec2da963fe1
+      SDK_SHA: 807385c72e9cfa870626295d372b105f1b7c58db
       CCACHE_DIR: /home/runner/.cache/linphone-recording-ccache
       CCACHE_MAXSIZE: 2G
       CMAKE_C_COMPILER_LAUNCHER: ccache
@@ -19,12 +19,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: 8dbaed2b68c645d07dae5e3b8c6e5ec2da963fe1
+          ref: 807385c72e9cfa870626295d372b105f1b7c58db
           persist-credentials: false
       - name: Fetch SDK dependencies
         run: |
           set -euxo pipefail
           test "$(git rev-parse HEAD)" = "$SDK_SHA"
+          test "$(git rev-parse HEAD^)" = "0732da18cba49893a88dfc0a22398fd4c2abbc62"
           git fetch --no-recurse-submodules https://github.com/BelledonneCommunications/linphone-sdk.git 'refs/tags/*:refs/tags/*'
           git describe --tags
           git submodule init
