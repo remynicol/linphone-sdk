@@ -14,7 +14,7 @@ jobs:
       matrix:
         include:
           - variant: stereo-x86_64
-            sdk: 807385c72e9cfa870626295d372b105f1b7c58db
+            sdk: c80c308a61b435796db6fc79c0760dbdaea219da
             app: 34205a4f7eb3af8895c0ad7f9123781290474763
     name: ${{ matrix.variant }} SDK and app
     env:
