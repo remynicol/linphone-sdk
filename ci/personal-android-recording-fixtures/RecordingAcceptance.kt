@@ -132,7 +132,19 @@ class RecordingAcceptance {
         onCore { local.terminate() }
         waitFor("SIP dialog released: " + name) { onCore { it.callsNb == 0 } }
         waitFor("nonempty app recording file: " + name) { f.length() > 1024L }
-        return f.copyTo(File(folder, name + ".mkv"), overwrite = true)
+        val completedLength = f.length()
+        val completedMtime = f.lastModified()
+        repeat(3) {
+            SystemClock.sleep(250)
+            check(f.length() == completedLength && f.lastModified() == completedMtime) {
+                "App recording changed after call release: " + name
+            }
+        }
+        val copy = f.copyTo(File(folder, name + ".mkv"), overwrite = true)
+        check(copy.length() == completedLength && f.length() == completedLength && f.lastModified() == completedMtime) {
+            "Incomplete or unstable recording copy: " + name
+        }
+        return copy
     }
 
     private fun report(name: String, file: File) {
