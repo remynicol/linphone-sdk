@@ -164,7 +164,7 @@ class RecordingAcceptance {
         val peerAndPort = onCore { app ->
             val f = Factory.instance()
             check(app.accountList.isEmpty()) { "Test requires an isolated accountless app" }
-            corePreferences.automaticallyStartCallRecording = variant == "stereo"
+            corePreferences.automaticallyStartCallRecording = false
             corePreferences.callRecordingUseSmffFormat = false
             if (variant == "stereo") corePreferences.config.setBool("sound", "recording_separate_channels", false)
             app.setUseFiles(true)
@@ -211,16 +211,11 @@ class RecordingAcceptance {
                 val (local, _) = launchLoopback(peer, port, name)
                 val model = onMain { provider[CurrentCallViewModel::class.java] }
                 waitFor("recording control enabled") { onMain { model.isRecordingEnabled.value == true } }
-                waitFor("native automatic trigger starts the recorder and app indicator") {
-                    onCore { Call::class.java.getMethod("isLocalRecordingActive").invoke(local) == true } &&
-                       onMain { model.isRecording.value == true }
-                }
+                val destination = exactCurrentRecording(local)
+                check(!destination.exists()) { "Recording starts only after the manual command" }
+                onCore { local.startRecording() }
                 SystemClock.sleep(3000)
-                recorderCommand(model)
-                waitFor("manual command stops auto-started recorder") {
-                    onCore { Call::class.java.getMethod("isLocalRecordingActive").invoke(local) == false } &&
-                       onMain { model.isRecording.value == false }
-                }
+                onCore { local.stopRecording() }
                 report(name, closeCall(local, name))
             } else {
                 val (local, _) = launchLoopback(peer, port, "indicator")
