@@ -199,6 +199,7 @@ private:
 
 class MS2AudioStream : public MS2Stream, public AudioControlInterface {
 	friend class MS2VideoStream;
+	friend class MS2Stream;
 
 public:
 	MS2AudioStream(StreamsGroup &sg, const OfferAnswerContext &params);
@@ -221,8 +222,9 @@ public:
 	virtual void setRecordPath(const std::string &path) override;
 	virtual bool startRecording() override;
 	virtual void stopRecording() override;
-	virtual bool isRecording() override {
-		return mRecordActive;
+	virtual bool isRecording() override;
+	bool hasRecordingRequest() const {
+		return mRecordingRequested;
 	}
 	virtual float getPlayVolume() override;
 	virtual float getRecordVolume() override;
@@ -280,6 +282,7 @@ private:
 	static void configureFlowControl(AudioStream *as, LinphoneCore *lc);
 	void forceSpeakerMuted(bool muted);
 	void postConfigureAudioStream(bool muted);
+	void recordingRestartFailed();
 	void setupRingbackPlayer();
 	void telephoneEventReceived(int event);
 	void configureAudioStream();
@@ -307,7 +310,8 @@ private:
 	bool mIsOfferer = false;
 	bool mMicMuted = false;
 	bool mSpeakerMuted = false;
-	bool mRecordActive = false;
+	// The recorder may be temporarily closed while the media stream is rebuilt.
+	bool mRecordingRequested = false;
 	bool mStartZrtpLater = false;
 	bool mRestartStreamRequired = false;                // Set to true if the stream need to stop on render().
 	static constexpr const int ecStateMaxLen = 1048576; /* 1Mo */

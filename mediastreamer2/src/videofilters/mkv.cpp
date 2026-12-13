@@ -2005,6 +2005,7 @@ static int recorder_open_file(MSFilter *f, void *arg) {
 	           obj->openMode == MKV_OPEN_APPEND ? "append" : "create");
 	if (matroska_open_file(&obj->file, filename, obj->openMode) != 0) {
 		ms_error("MKVRecorder: fail to open %s", filename);
+		matroska_close_file(&obj->file);
 		goto fail;
 	}
 
@@ -2075,6 +2076,8 @@ static int recorder_start(MSFilter *f, BCTBX_UNUSED(void *arg)) {
 	}
 	obj->state = MSRecorderRunning;
 	obj->needKeyFrame = TRUE;
+	/* A new recording segment must not inherit the previous FIR throttle. */
+	obj->lastFirTime = (uint64_t)-1;
 	recorder_request_fir(f, obj);
 	ms_message("MKVRecorder: recording successfully started");
 	ms_filter_unlock(f);
@@ -2204,6 +2207,18 @@ static int recorder_close(MSFilter *f, BCTBX_UNUSED(void *arg)) {
 		goto end;
 	}
 
+	if (!obj->tracksInitialized) {
+		matroska_close_file(&obj->file);
+		for (i = 0; i < f->desc->ninputs; i++) {
+			if (f->inputs[i] != NULL) ms_queue_flush(f->inputs[i]);
+			ms_free(obj->timeLoopCancelers[i]);
+			obj->timeLoopCancelers[i] = NULL;
+		}
+		time_corrector_reset(&obj->timeCorrector);
+		obj->state = MSRecorderClosed;
+		goto end;
+	}
+
 	for (i = 0; i < f->desc->ninputs; i++) {
 		if (obj->inputDescsList[i] != NULL) {
 			if (matroska_track_check_block_presence(&obj->file, i + 1)) {
@@ -2256,6 +2271,16 @@ static int recorder_close(MSFilter *f, BCTBX_UNUSED(void *arg)) {
 	ms_message("MKVRecorder: the file has been successfully closed");
 
 end:
+	ms_filter_unlock(f);
+	return 0;
+}
+
+static int recorder_get_input_fmt(MSFilter *f, void *arg) {
+	MKVRecorder *data = (MKVRecorder *)f->data;
+	MSPinFormat *pinFmt = (MSPinFormat *)arg;
+	if (pinFmt->pin >= f->desc->ninputs) return -1;
+	ms_filter_lock(f);
+	pinFmt->fmt = data->inputDescsList[pinFmt->pin];
 	ms_filter_unlock(f);
 	return 0;
 }
@@ -2328,6 +2353,7 @@ static MSFilterMethod recorder_methods[] = {{MS_RECORDER_OPEN, recorder_open_fil
                                             {MS_RECORDER_START, recorder_start},
                                             {MS_RECORDER_PAUSE, recorder_stop},
                                             {MS_FILTER_SET_INPUT_FMT, recorder_set_input_fmt},
+                                            {MS_FILTER_GET_INPUT_FMT, recorder_get_input_fmt},
                                             {MS_RECORDER_GET_STATE, recorder_get_state},
                                             {0, NULL}};
 
