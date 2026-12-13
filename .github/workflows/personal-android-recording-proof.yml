@@ -111,7 +111,13 @@ jobs:
             if [ "$attempt" -eq 3 ]; then exit 1; fi
             sleep "$((attempt * 15))"
           done
-          git submodule foreach --recursive 'git fetch --tags --no-recurse-submodules origin'
+          git submodule foreach --recursive '
+            for attempt in 1 2 3; do
+              if git fetch --tags --no-recurse-submodules origin; then exit 0; fi
+              if [ "$attempt" -eq 3 ]; then exit 1; fi
+              sleep "$((attempt * 20))"
+            done
+          '
           git -C bctoolbox describe --tags
       # The upstream SDK R30 build image uses JDK 17; the app requires JDK 21.
       - name: Set up Java 17 for SDK packaging
