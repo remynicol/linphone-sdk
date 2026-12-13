@@ -1,7 +1,7 @@
-name: Personal Android recording compile and emulator proof
+name: Qualify isolated recorder controls on Android master
 on:
   push:
-    branches: [ci/personal-android-recording-proof-20261213]
+    branches: [ci/review-indicator-android-current-master]
     paths: ['.github/workflows/personal-android-recording-proof.yml']
 permissions:
   contents: read
@@ -13,9 +13,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: personal-x86_64
-            sdk: b28cfd15cb8dfa566f7cb37629e49d7680bbf31c
-            app: 1c94274e761a09bf404980c63344fef15020ff2b
+          - variant: recorder-x86_64
+            sdk: d8b30675bd56dbcff1ae1cc90a49810a379f1768
+            app: 6de54b03ed549f52c324445d2ccd64c7db1fe6e6
     name: ${{ matrix.variant }} SDK and app
     env:
       SDK_SHA: ${{ matrix.sdk }}
@@ -53,7 +53,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/linphone-sdk/build-android/maven_repository
           key: android-aar-v1-ubuntu24-x86_64-r30-jdk17-mkv-master-${{ env.SDK_SHA }}
-          fail-on-cache-miss: true
       - name: Restore native compilation cache
         id: native-cache
         if: steps.sdk-cache.outputs.cache-hit != 'true'
@@ -320,22 +319,12 @@ jobs:
             done
             test -f "$target"
           }
-          reset_app() {
-            adb shell am force-stop "$package"
-            adb shell pm clear "$package" | grep -Fx Success
-            adb install -r -g "$APK"
-          }
           VARIANT=recorder run_scenario indicator off
-          reset_app
-          VARIANT=stereo run_scenario mono off
-          reset_app
-          VARIANT=stereo run_scenario stereo on
           python3 "$evidence/check_recordings.py" "$evidence" recorder | tee "$evidence/manual-verification.txt"
-          python3 "$evidence/check_recordings.py" "$evidence" stereo | tee "$evidence/auto-stereo-verification.txt"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: linphone-personal-master-android-emulator-evidence
+          name: linphone-indicator-master-android-emulator-evidence
           path: ${{ runner.temp }}/recording-qualification/
           retention-days: 30
           if-no-files-found: warn
