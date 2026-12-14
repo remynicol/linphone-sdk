@@ -234,6 +234,13 @@ jobs:
                       filter { includeVersion("junit", "junit", "4.13.2") }
                   }
           """, 1))
+          # Google Cloud mirrors Maven Central. Use it for this isolated runner
+          # after Maven Central returned missing metadata for existing artifacts.
+          configured = settings.read_text()
+          central = 'mavenCentral()'
+          mirror = 'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }'
+          assert configured.count(central) >= 1
+          settings.write_text(configured.replace(central, mirror + "\n        " + central))
           PY
           test "$(git diff --name-only)" = "$(printf '%s\n' app/build.gradle.kts settings.gradle.kts)"
           printf 'app=%s\nsdk=%s\nabi=x86_64\n' "$APP_SHA" "$SDK_SHA" > "$evidence/provenance.txt"
