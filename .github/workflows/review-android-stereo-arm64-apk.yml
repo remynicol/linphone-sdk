@@ -158,7 +158,10 @@ jobs:
         run: |
           set -euxo pipefail
           test "$(git rev-parse HEAD)" = "$APP_SHA"
-          test ! -f app/google-services.json
+          # The side-by-side debug identifier must not use the tracked
+          # Firebase configuration for the regular application.
+          git ls-files --error-unmatch app/google-services.json >/dev/null
+          mv -- app/google-services.json "$RUNNER_TEMP/source-google-services.json"
           sdk_maven="$RUNNER_TEMP/linphone-sdk/build-android/maven_repository"
           test "$(cat "$sdk_maven/stereo-recording-sdk-commit.txt")" = "$SDK_SHA"
           (cd "$sdk_maven"; sha256sum -c stereo-recording-aar-sha256.txt)
@@ -246,16 +249,23 @@ jobs:
           assert configured.count(central) >= 1
           settings.write_text(configured.replace(central, mirror + "\n        " + central))
           PY
-          test "$(git diff --name-only)" = "$(printf '%s\n' app/build.gradle.kts settings.gradle.kts)"
+          test "$(git diff --name-only)" = "$(printf '%s\n' app/build.gradle.kts app/google-services.json settings.gradle.kts)"
           printf 'app=%s\nsdk=%s\nabi=arm64-v8a\nworkflow=%s\n' "$APP_SHA" "$SDK_SHA" "$GITHUB_SHA" > "$evidence/provenance.txt"
           cp "$sdk_maven/stereo-recording-aar-sha256.txt" "$evidence/sdk-aar-sha256.txt"
           git diff -- app/build.gradle.kts > "$evidence/packaging-only.patch"
           git diff -- settings.gradle.kts > "$evidence/test-repositories-only.patch"
           chmod +x gradlew
+          # Warm the exact wrapper distribution independently of the app build.
+          for attempt in 1 2 3 4; do
+            if timeout 180s ./gradlew --version; then break; fi
+            if [ "$attempt" -eq 4 ]; then exit 1; fi
+            sleep "$((attempt * 10))"
+          done
           ./gradlew --no-daemon -PLinphoneSdkBuildDir="$RUNNER_TEMP/linphone-sdk/build-android" assembleDebug 2>&1 | tee "$evidence/build.log"
           grep -F 'Using locally built SDK from maven repository' "$evidence/build.log"
           ! grep -F 'Using CI built SDK from maven repository' "$evidence/build.log"
           grep -F 'Linphone SDK used is ' "$evidence/build.log" | sort -u > "$evidence/resolved-sdk.txt"
+          grep -F "${SDK_SHA:0:10}" "$evidence/resolved-sdk.txt"
           mapfile -t apks < <(find app/build/outputs/apk/debug -name '*.apk' -type f)
           test "${#apks[@]}" -eq 1
           apk="$evidence/linphone-stereo-recording-arm64-debug.apk"
