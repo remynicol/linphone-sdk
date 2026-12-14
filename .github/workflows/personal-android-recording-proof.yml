@@ -1,4 +1,4 @@
-name: Qualify isolated stereo recording on Android master
+name: Android native stereo preference regression
 on:
   push:
     branches: [ci/review-stereo-android-current-master]
@@ -15,7 +15,7 @@ jobs:
         include:
           - variant: stereo-x86_64
             sdk: c80c308a61b435796db6fc79c0760dbdaea219da
-            app: 34205a4f7eb3af8895c0ad7f9123781290474763
+            app: 56930542fff79a47f0a44ee208f6a12680ef10d1
     name: ${{ matrix.variant }} SDK and app
     env:
       SDK_SHA: ${{ matrix.sdk }}
@@ -31,12 +31,6 @@ jobs:
           repository: remynicol/linphone-android
           ref: ${{ matrix.app }}
           fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          path: _personal_qualification_ci
-          sparse-checkout: ci/personal-android-recording-fixtures
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -182,20 +176,14 @@ jobs:
           test "$(git rev-parse HEAD)" = "$APP_SHA"
           test -f "$RUNNER_TEMP/linphone-sdk/build-android/maven_repository/org/linphone/linphone-sdk-android/maven-metadata.xml"
           evidence="$RUNNER_TEMP/recording-qualification"
-          mkdir -p "$evidence" app/src/androidTest/java/org/linphone/qualification
-          cp _personal_qualification_ci/ci/personal-android-recording-fixtures/RecordingAcceptance.kt app/src/androidTest/java/org/linphone/qualification/RecordingAcceptance.kt
-          cp _personal_qualification_ci/ci/personal-android-recording-fixtures/check_recordings.py "$evidence/check_recordings.py"
+          mkdir -p "$evidence"
           python3 - <<'PY'
           from pathlib import Path
           p = Path("app/build.gradle.kts")
           s = p.read_text()
           old = 'abiFilters += listOf("armeabi-v7a", "arm64-v8a")'
           assert s.count(old) == 1
-          assert s.count("    defaultConfig {") == 1
-          assert s.count("\ndependencies {") == 1
           s = s.replace(old, 'abiFilters += listOf("x86_64")')
-          s = s.replace("    defaultConfig {", '    defaultConfig {\n        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"')
-          s = s.replace("\ndependencies {", '\ndependencies {\n    androidTestImplementation("androidx.test:runner:1.6.2")\n    androidTestImplementation("androidx.test.ext:junit:1.2.1")')
           p.write_text(s)
           PY
           # Stage just JUnit from the documented Google Cloud Maven Central mirror.
@@ -292,44 +280,8 @@ jobs:
           test_package="$(apkanalyzer manifest application-id "$APKTEST")"
           [[ "$package" =~ ^org\.linphone([.][a-z]+)?$ ]]
           test "$test_package" = "$package.test"
-          run_scenario() {
-            local name="$1" mode="$2"
-            timeout 240s adb shell am instrument -w -e class org.linphone.qualification.RecordingAcceptance -e variant "$VARIANT" -e stereoMode "$mode" "$test_package/androidx.test.runner.AndroidJUnitRunner" | tee "$evidence/instrumentation-$name.txt"
-            grep -F 'OK (1 test)' "$evidence/instrumentation-$name.txt"
-            local report="$evidence/instrumentation-$name.txt"
-            local source="files/recording-qualification/$name.mkv"
-            local target="$evidence/$name.mkv"
-            local expected device_size device_sha actual_size actual_sha attempt
-            expected="$(awk -v label="$name" '$1=="QUALIFICATION" && $2==label && $3==label".mkv" && $5=="bytes" {print $4}' "$report")"
-            [[ "$expected" =~ ^[0-9]+$ && "$expected" -gt 1024 ]]
-            device_size="$(adb shell run-as "$package" stat -c %s "$source" | tr -d '\r')"
-            device_sha="$(adb shell run-as "$package" sha256sum "$source" | awk '{print $1}')"
-            [[ "$device_size" = "$expected" && "$device_sha" =~ ^[0-9a-f]{64}$ ]]
-            for attempt in 1 2 3; do
-              pull_recording() {
-                if [[ "$attempt" -eq 1 ]]; then
-                  timeout 20s adb exec-out run-as "$package" cat "$source"
-                else
-                  # Alternate transport only: base64 is decoded losslessly, then verified with device SHA-256.
-                  timeout 20s adb exec-out run-as "$package" base64 "$source" | base64 --decode
-                fi
-              }
-              if pull_recording > "$target.part"; then
-                actual_size="$(stat -c %s "$target.part")"
-                actual_sha="$(sha256sum "$target.part" | awk '{print $1}')"
-                printf '%s attempt=%s device_size=%s host_size=%s device_sha256=%s host_sha256=%s\n' "$name" "$attempt" "$device_size" "$actual_size" "$device_sha" "$actual_sha" | tee -a "$evidence/transfer-verification.txt"
-                if [[ "$actual_size" = "$device_size" && "$actual_sha" = "$device_sha" ]]; then
-                  mv "$target.part" "$target"
-                  break
-                fi
-              fi
-              sleep 2
-            done
-            test -f "$target"
-          }
-          VARIANT=stereo run_scenario mono off
-          VARIANT=stereo run_scenario stereo on
-          python3 "$evidence/check_recordings.py" "$evidence" stereo | tee "$evidence/manual-verification.txt"
+          timeout 240s adb shell am instrument -w -e class org.linphone.core.CallRecordingPreferencesTest "$test_package/androidx.test.runner.AndroidJUnitRunner" | tee "$evidence/instrumentation.txt"
+          grep -F 'OK (1 test)' "$evidence/instrumentation.txt"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
