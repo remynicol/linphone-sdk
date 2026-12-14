@@ -15,7 +15,7 @@ jobs:
         include:
           - variant: recorder-x86_64
             sdk: d8b30675bd56dbcff1ae1cc90a49810a379f1768
-            app: 692374f3e9230b827b6ce534226f601bb7b9dad5
+            app: c580043739417538836c799a3a52f7dc40c7291d
     name: ${{ matrix.variant }} SDK and app
     env:
       SDK_SHA: ${{ matrix.sdk }}
