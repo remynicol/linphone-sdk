@@ -249,6 +249,12 @@ jobs:
           git diff -- app/build.gradle.kts > "$evidence/packaging-only.patch"
           git diff -- settings.gradle.kts > "$evidence/test-repositories-only.patch"
           chmod +x gradlew
+          # Warm the exact wrapper distribution independently of the app build.
+          for attempt in 1 2 3 4; do
+            if timeout 180s ./gradlew --version; then break; fi
+            if [ "$attempt" -eq 4 ]; then exit 1; fi
+            sleep "$((attempt * 10))"
+          done
           ./gradlew --no-daemon -PLinphoneSdkBuildDir="$RUNNER_TEMP/linphone-sdk/build-android" assembleDebug 2>&1 | tee "$evidence/build.log"
           grep -F 'Using locally built SDK from maven repository' "$evidence/build.log"
           ! grep -F 'Using CI built SDK from maven repository' "$evidence/build.log"
