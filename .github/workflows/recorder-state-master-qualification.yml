@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
-      SDK_SHA: d8b30675bd56dbcff1ae1cc90a49810a379f1768
+      SDK_SHA: e61be8b9f9bced587b86b9f94f0790e1c7165087
       CCACHE_DIR: /home/runner/.cache/linphone-recording-ccache
       CCACHE_MAXSIZE: 2G
       CMAKE_C_COMPILER_LAUNCHER: ccache
@@ -18,13 +18,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: d8b30675bd56dbcff1ae1cc90a49810a379f1768
+          ref: e61be8b9f9bced587b86b9f94f0790e1c7165087
           persist-credentials: false
       - name: Fetch SDK dependencies
         run: |
           set -euxo pipefail
           test "$(git rev-parse HEAD)" = "$SDK_SHA"
-          test "$(git rev-parse HEAD^)" = "0732da18cba49893a88dfc0a22398fd4c2abbc62"
+          test "$(git rev-parse HEAD^1)" = "590bdd9d5f0a457e4915f2c5aca549d6fe45cae8"
+          test "$(git rev-parse HEAD^2)" = "dd9f5dc007a4cb536f1a229943d2a1c2f20f14c6"
+          test "$(git rev-parse HEAD^{tree})" = "aa92df33a7fb203aa78f67ecd4bdee14bae9f5df"
           git fetch --no-recurse-submodules https://github.com/BelledonneCommunications/linphone-sdk.git 'refs/tags/*:refs/tags/*'
           git describe --tags
           git submodule init
@@ -40,7 +42,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build ccache yasm nasm doxygen graphviz meson pkg-config perl python3-pystache python3-six python3-graphviz libasound2-dev libpulse-dev libv4l-dev libx11-dev libxv-dev libxfixes-dev libxinerama-dev libglew-dev libgl1-mesa-dev libegl1-mesa-dev libudev-dev libxml2-dev libsqlite3-dev zlib1g-dev libpng-dev libjpeg-dev
+          sudo apt-get install -y cmake ninja-build ccache yasm nasm doxygen graphviz meson pkg-config perl python3-pystache python3-six python3-graphviz libasound2-dev libpulse-dev libv4l-dev libx11-dev libxv-dev libxfixes-dev libxinerama-dev libglew-dev libgl1-mesa-dev libegl1-mesa-dev libudev-dev libxml2-dev libsqlite3-dev zlib1g-dev libpng-dev libjpeg-dev xvfb xauth
       - uses: actions/cache/restore@v4
         id: native-cache
         with:
@@ -79,6 +81,22 @@ jobs:
             "$tester" --resource-dir "$GITHUB_WORKSPACE/liblinphone/tester" --writable-dir "$RUNNER_TEMP/recording-results" \
               --suite 'Single Call2' --test "$test" 2>&1 | tee -a "$RUNNER_TEMP/recording-call-tests.log"
           done
+      - name: Reconfigure without MKV and verify upstream crash regression
+        run: |
+          set -euxo pipefail
+          cmake -B build-recording -DENABLE_MKV=OFF
+          grep -Fx 'ENABLE_MKV:BOOL=OFF' build-recording/CMakeCache.txt
+          cmake --build build-recording --target liblinphone-tester --parallel 4 2>&1 | tee "$RUNNER_TEMP/recording-no-mkv-build.log"
+          tester=$(find build-recording -type f -name liblinphone-tester -executable -print -quit)
+          test -n "$tester"
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/build-recording/lib:$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib:$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib64:${LD_LIBRARY_PATH:-}"
+          mkdir -p "$RUNNER_TEMP/recording-results"
+          xvfb-run -a "$tester" --resource-dir "$GITHUB_WORKSPACE/liblinphone/tester" --writable-dir "$RUNNER_TEMP/recording-results" \
+            --suite 'Video Call' --test 'Asymmetrical video call with recording' 2>&1 | tee "$RUNNER_TEMP/recording-no-mkv-video.log"
+          for test in 'Local recording during a pending SIP update' 'Local recording without SIP notification'; do
+            "$tester" --resource-dir "$GITHUB_WORKSPACE/liblinphone/tester" --writable-dir "$RUNNER_TEMP/recording-results" \
+              --suite 'Single Call2' --test "$test" 2>&1 | tee -a "$RUNNER_TEMP/recording-no-mkv-call-tests.log"
+          done
       - name: Cache statistics
         if: always()
         run: ccache --show-stats || true
@@ -95,6 +113,9 @@ jobs:
             ${{ runner.temp }}/recording-build.log
             ${{ runner.temp }}/recording-tests.log
             ${{ runner.temp }}/recording-call-tests.log
+            ${{ runner.temp }}/recording-no-mkv-build.log
+            ${{ runner.temp }}/recording-no-mkv-video.log
+            ${{ runner.temp }}/recording-no-mkv-call-tests.log
             ${{ runner.temp }}/recording-results/qualification-*.wav
             ${{ runner.temp }}/recording-results/qualification-*.mkv
             build-recording/CMakeCache.txt
