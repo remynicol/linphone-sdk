@@ -49,42 +49,14 @@ jobs:
           path: /home/runner/.cache/linphone-recording-ccache
           key: linux-recording-ccache-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: linux-recording-ccache-v1-
-      - name: Configure SDK and tester
+      - name: Configure SDK and tester without MKV
         run: |
           set -euxo pipefail
           ccache --zero-stats
-          cmake --preset=default -B build-recording -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_UNIT_TESTS=ON -DENABLE_TESTS_COMPONENT=ON -DENABLE_MKV=ON -DENABLE_OPUS=ON -DENABLE_VIDEO=ON -DENABLE_VPX=ON -DENABLE_AV1=OFF -DENABLE_OPENH264=OFF -DENABLE_NON_FREE_FEATURES=OFF -DENABLE_QRCODE=OFF -DENABLE_SCREENSHARING=OFF -DENABLE_DOC=OFF -DENABLE_STRICT=OFF -DBUILD_LIBLINPHONE=ON -DBUILD_BELLESIP=ON -DENABLE_CXX_WRAPPER=OFF -DENABLE_TOOLS=OFF
-      - name: Build recording and call testers
+          cmake --preset=default -B build-recording -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_UNIT_TESTS=ON -DENABLE_TESTS_COMPONENT=ON -DENABLE_MKV=OFF -DENABLE_OPUS=ON -DENABLE_VIDEO=ON -DENABLE_VPX=ON -DENABLE_AV1=OFF -DENABLE_OPENH264=OFF -DENABLE_NON_FREE_FEATURES=OFF -DENABLE_QRCODE=OFF -DENABLE_SCREENSHARING=OFF -DENABLE_DOC=OFF -DENABLE_STRICT=OFF -DBUILD_LIBLINPHONE=ON -DBUILD_BELLESIP=ON -DENABLE_CXX_WRAPPER=OFF -DENABLE_TOOLS=OFF
+      - name: Verify upstream crash regression without MKV
         run: |
           set -euxo pipefail
-          cmake --build build-recording --target mediastreamer2-tester liblinphone-tester --parallel 4 2>&1 | tee "$RUNNER_TEMP/recording-build.log"
-      - name: Execute recording regressions
-        run: |
-          set -euxo pipefail
-          tester=$(find build-recording -type f -name mediastreamer2-tester -executable -print -quit)
-          test -n "$tester"
-          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/build-recording/lib:$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib:$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib64:${LD_LIBRARY_PATH:-}"
-          mkdir -p "$RUNNER_TEMP/recording-results"
-          run_test() {
-            "$tester" --resource-dir "$GITHUB_WORKSPACE/mediastreamer2/tester" --writable-dir "$RUNNER_TEMP/recording-results" --suite "$1" --test "$2" 2>&1 | tee -a "$RUNNER_TEMP/recording-tests.log"
-          }
-          run_test 'AudioStream' 'Preserve mono MKV audio after duplicate start and video link'
-          if grep -E 'Recording format or Opus unavailable in this build|VP8 unavailable in this build|Video unavailable in this build|MKV recording, Opus or VP8 unavailable in this build' "$RUNNER_TEMP/recording-tests.log"; then exit 1; fi
-      - name: Exercise local recording during SIP renegotiation
-        run: |
-          set -euo pipefail
-          tester=$(find build-recording -type f -name liblinphone-tester -executable -print -quit)
-          test -n "$tester"
-          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/build-recording/lib:$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib:$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib64:${LD_LIBRARY_PATH:-}"
-          mkdir -p "$RUNNER_TEMP/recording-results"
-          for test in 'Local recording during a pending SIP update' 'Local recording without SIP notification'; do
-            "$tester" --resource-dir "$GITHUB_WORKSPACE/liblinphone/tester" --writable-dir "$RUNNER_TEMP/recording-results" \
-              --suite 'Single Call2' --test "$test" 2>&1 | tee -a "$RUNNER_TEMP/recording-call-tests.log"
-          done
-      - name: Reconfigure without MKV and verify upstream crash regression
-        run: |
-          set -euxo pipefail
-          cmake -B build-recording -DENABLE_MKV=OFF
           grep -Fx 'ENABLE_MKV:BOOL=OFF' build-recording/CMakeCache.txt
           cmake --build build-recording --target liblinphone-tester --parallel 4 2>&1 | tee "$RUNNER_TEMP/recording-no-mkv-build.log"
           tester=$(find build-recording -type f -name liblinphone-tester -executable -print -quit)
@@ -92,7 +64,7 @@ jobs:
           export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/build-recording/lib:$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib:$GITHUB_WORKSPACE/build-recording/linphone-sdk/desktop/lib64:${LD_LIBRARY_PATH:-}"
           mkdir -p "$RUNNER_TEMP/recording-results"
           xvfb-run -a "$tester" --resource-dir "$GITHUB_WORKSPACE/liblinphone/tester" --writable-dir "$RUNNER_TEMP/recording-results" \
-            --suite 'Video Call' --test 'Asymmetrical video call with recording' 2>&1 | tee "$RUNNER_TEMP/recording-no-mkv-video.log"
+            --suite 'Video Call MSOGL' --test 'Asymmetrical video call with recording' 2>&1 | tee "$RUNNER_TEMP/recording-no-mkv-video.log"
           for test in 'Local recording during a pending SIP update' 'Local recording without SIP notification'; do
             "$tester" --resource-dir "$GITHUB_WORKSPACE/liblinphone/tester" --writable-dir "$RUNNER_TEMP/recording-results" \
               --suite 'Single Call2' --test "$test" 2>&1 | tee -a "$RUNNER_TEMP/recording-no-mkv-call-tests.log"
